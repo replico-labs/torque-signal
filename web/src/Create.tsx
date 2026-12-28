@@ -40,6 +40,11 @@ export function Create() {
   const [inviteOnly, setInviteOnly] = useState(false);
   const [invites, setInvites] = useState("");
   const [openListing, setOpenListing] = useState(false);
+  const [forecasts, setForecasts] = useState(false);
+  const [grouped, setGrouped] = useState(false);
+  const [groups, setGroups] = useState([{ name: "", list: "" }, { name: "", list: "" }]);
+  const most = forecasts ? 6 : 12;
+  const setGroup = (i: number, v: Partial<{ name: string; list: string }>) => setGroups(groups.map((g, k) => (k === i ? { ...g, ...v } : g)));
 
   const bps = (t: string) => Math.round(Number(t || 0) * 100);
   const rules: Rules = { participationBps: bps(part), participationByStake: byStake, sliceBps: slices.map(bps) };
@@ -54,7 +59,13 @@ export function Create() {
       const names = options.map((o) => o.trim()).filter(Boolean);
       const closesAt = Math.floor(new Date(closes).getTime() / 1000);
       const resolveBy = Math.floor(new Date(resolves).getTime() / 1000);
-      const list = invites.split(/[\s,;]+/).filter(Boolean);
+      const split = (t: string) => t.split(/[\s,;]+/).filter(Boolean);
+      const teams = inviteOnly && grouped ? groups.map((g) => ({ name: g.name.trim(), list: split(g.list) })) : [];
+      const list = teams.length ? teams.flatMap((g) => g.list) : split(invites);
+      if (teams.some((g) => !g.name) || new Set(teams.map((g) => g.name)).size !== teams.length) throw new Error("Give each group its own name.");
+      if (teams.length && new Set(list.map((a) => a.toLowerCase())).size !== list.length) throw new Error("A wallet is in two groups. It can only be in one.");
+      if (names.length > most) throw new Error(`This kind of market can have at most ${most} options.`);
+      if (forecasts && slices.length !== 1) throw new Error("Forecast markets have one winning option, so keep one winning place.");
       const reward = units(pool);
       if (!title.trim()) throw new Error("Write the question first.");
       if (names.length < 2) throw new Error("Add at least two options.");
@@ -98,7 +109,8 @@ export function Create() {
         options: names, closesAt, resolveBy, minStake: units(min), rewardPool: reward, crowd: Number(crowd),
         inviteOnly, openListing, sealedRules: sealed, commitment,
         rules: sealed ? { participationBps: 0, participationByStake: false, sliceBps: [] } : rules,
-        invites: inviteOnly ? list : [],
+        invites: inviteOnly ? list : [], forecasts,
+        groups: teams.map((g) => g.name), inviteGroups: teams.flatMap((g, i) => g.list.map(() => i + 1)),
       }]);
       const receipt = await client.getTransactionReceipt({ hash });
       market = parseEventLogs({ abi: factoryAbi, eventName: "MarketCreated", logs: receipt.logs })[0].args.market;
@@ -120,6 +132,12 @@ export function Create() {
           <textarea id="details" rows={3} value={details} onChange={(e) => setDetails(e.target.value)} />
         </Field>
         <fieldset>
+          <legend>How people answer</legend>
+          <label className="check"><input id="pick" type="radio" name="how" checked={!forecasts} onChange={() => setForecasts(false)} /> They stake on the options they believe in</label>
+          <label className="check"><input id="forecasts" type="radio" name="how" checked={forecasts} onChange={() => { setForecasts(true); if (slices.length !== 1) { setSlices(["80"]); setPart("20"); } }} /> They spread one stake over all the options, as percentages</label>
+          {forecasts && <p className="hint">Best for "how likely is each?". People earn more the more they put on what happens. Up to 6 options and one winner.</p>}
+        </fieldset>
+        <fieldset>
           <legend>Options</legend>
           {options.map((o, i) => (
             <div className="line" key={i}>
@@ -127,7 +145,7 @@ export function Create() {
               {options.length > 2 && <button type="button" className="quiet" aria-label={`Remove option ${i + 1}`} onClick={() => setOptions(options.filter((_, k) => k !== i))}>Remove</button>}
             </div>
           ))}
-          {options.length < 12 && <button type="button" className="quiet" onClick={() => setOptions([...options, ""])}>Add an option</button>}
+          {options.length < most && <button type="button" className="quiet" onClick={() => setOptions([...options, ""])}>Add an option</button>}
           <label className="check"><input id="open-listing" type="checkbox" checked={openListing} onChange={(e) => setOpenListing(e.target.checked)} /> Backers can add options too</label>
         </fieldset>
         <div className="pair">
@@ -142,9 +160,9 @@ export function Create() {
           <legend>How the reward is split</legend>
           {slices.map((v, i) => (
             <div className="line share" key={i}>
-              <label htmlFor={`slice-${i}`}>{slices.length === 1 ? "Winning option" : `${ORDINAL[i]} place`}</label>
+              <label htmlFor={`slice-${i}`}>{forecasts ? "Forecasters, by accuracy" : slices.length === 1 ? "Winning option" : `${ORDINAL[i]} place`}</label>
               <input id={`slice-${i}`} inputMode="decimal" value={v} onChange={(e) => setSlices(set(slices, i, e.target.value))} /><span>%</span>
-              <button type="button" className="quiet" onClick={() => setSlices(slices.filter((_, k) => k !== i))}>Remove</button>
+              {!forecasts && <button type="button" className="quiet" onClick={() => setSlices(slices.filter((_, k) => k !== i))}>Remove</button>}
             </div>
           ))}
           <div className="line share">
@@ -155,8 +173,8 @@ export function Create() {
               <option value="stake">by stake</option>
             </select>
           </div>
-          {slices.length < 5 && <button type="button" className="quiet" onClick={() => setSlices([...slices, "10"])}>Add a winning place</button>}
-          <p className={sum === 10000 ? "hint" : "error"}>{sum === 10000 ? `Of ${poolText} USDC: ${describeRules(rules)}` : `Shares add up to ${+(sum / 100).toFixed(2)}%. They need to make 100%.`}</p>
+          {slices.length < 5 && !forecasts && <button type="button" className="quiet" onClick={() => setSlices([...slices, "10"])}>Add a winning place</button>}
+          <p className={sum === 10000 ? "hint" : "error"}>{sum === 10000 ? `Of ${poolText} USDC: ${describeRules(rules, forecasts)}` : `Shares add up to ${+(sum / 100).toFixed(2)}%. They need to make 100%.`}</p>
           <label className="check"><input id="sealed" type="checkbox" checked={sealed} onChange={(e) => setSealed(e.target.checked)} /> Keep the split sealed until winners are named</label>
           {sealed && <p className="hint">A key file downloads when you open the market. You need it, or this browser, to name the winners. Without it, the reward goes to all backers by stake.</p>}
         </fieldset>
@@ -164,7 +182,21 @@ export function Create() {
           <legend>Who can take part</legend>
           <label className="check"><input id="public" type="radio" name="who" checked={!inviteOnly} onChange={() => setInviteOnly(false)} /> Anyone</label>
           <label className="check"><input id="invite-only" type="radio" name="who" checked={inviteOnly} onChange={() => setInviteOnly(true)} /> Only wallets I invite</label>
-          {inviteOnly && <Field id="invites" label="Wallet addresses" hint="One per line. The list is public. You can add more later."><textarea id="invites" rows={4} value={invites} onChange={(e) => setInvites(e.target.value)} /></Field>}
+          {inviteOnly && <label className="check"><input id="grouped" type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} /> Compare groups, such as teams or roles</label>}
+          {inviteOnly && grouped && <>
+            {groups.map((g, i) => (
+              <div className="group" key={i}>
+                <Field id={`group-${i}`} label={`Group ${i + 1}`}><input id={`group-${i}`} value={g.name} maxLength={40} placeholder={["Engineering", "Design", "Marketing", "Operations"][i]} onChange={(e) => setGroup(i, { name: e.target.value })} /></Field>
+                <Field id={`group-list-${i}`} label="Its wallet addresses"><textarea id={`group-list-${i}`} rows={3} value={g.list} onChange={(e) => setGroup(i, { list: e.target.value })} /></Field>
+              </div>
+            ))}
+            <div className="buttons">
+              {groups.length < 4 && <button type="button" className="quiet" onClick={() => setGroups([...groups, { name: "", list: "" }])}>Add a group</button>}
+              {groups.length > 2 && <button type="button" className="quiet" onClick={() => setGroups(groups.slice(0, -1))}>Remove the last group</button>}
+            </div>
+            <p className="hint">Group names and who is in each are public. Results by group appear after backing closes, and only if every group that took part has enough backers.</p>
+          </>}
+          {inviteOnly && !grouped && <Field id="invites" label="Wallet addresses" hint="One per line. The list is public. You can add more later."><textarea id="invites" rows={4} value={invites} onChange={(e) => setInvites(e.target.value)} /></Field>}
           <Field id="crowd" label="Smallest group you can see" hint="Your analytics only update after this many new people have joined, so a change can't be pinned on one person. If fewer take part in total, nothing is revealed and everyone gets their money back.">
             <input id="crowd" type="number" min={3} max={1000} value={crowd} onChange={(e) => setCrowd(e.target.value)} />
           </Field>

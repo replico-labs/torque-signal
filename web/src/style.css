@@ -143,6 +143,13 @@ svg text { font-size: 12px; fill: var(--soft); }
 .panels { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 20px; }
 
 .column { fill: var(--money); }
+.sizes { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; align-items: end; max-width: 620px; }
+.sizes div { display: flex; flex-direction: column; align-items: center; justify-content: end; font-size: 13px; text-align: center; }
+.sizes i { width: 100%; max-width: 72px; background: var(--money); border-radius: 4px 4px 0 0; }
+.sizes b { font-weight: 500; margin-bottom: 4px; }
+.sizes span { width: 100%; border-top: 1px solid var(--line); padding-top: 6px; color: var(--soft); min-height: 46px; font-size: 12px; }
+.group { border-left: 2px solid var(--line); padding-left: 16px; margin-bottom: 12px; }
+.spread { border-top: 0; padding-top: 0; }
 .ideal { stroke: var(--soft); stroke-dasharray: 5 5; }
 .gaps > div { display: grid; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr) 9.5rem; gap: 4px 20px; align-items: center; padding: 8px 0; font-size: 14px; }
 .track { position: relative; height: 14px; margin: 0 7px; background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat; }

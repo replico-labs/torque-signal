@@ -1,4 +1,4 @@
-// Plays four short markets through the website on BNB testnet, with Zama's real
+// Plays five short markets through the website on BNB testnet, with Zama's real
 // network encrypting and decrypting. Between them they use every feature. Needs a funded testnet key in FUNDER_KEY;
 // WALLETS is a file where the throwaway wallets it makes are kept.
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ const { chromium } = createRequire(import.meta.url)("playwright");
 const transport = http("https://bsc-testnet-rpc.publicnode.com");
 const chain = createPublicClient({ chain: bscTestnet, transport, pollingInterval: 1000 });
 const SITE = process.env.SITE ?? "http://127.0.0.1:4173";
-const MINUTES = Number(process.env.MINUTES ?? 14);
+const MINUTES = Number(process.env.MINUTES ?? 18);
 const SHOTS = new URL("./shots/", import.meta.url).pathname;
 mkdirSync(SHOTS, { recursive: true });
 const t0 = Date.now();
@@ -158,6 +158,21 @@ try {
   await settle(sponsor, sponsor.getByText("This market was called off."));
   await sponsor.getByRole("button", { name: "Take the reward back" }).waitFor({ state: "detached" });
   log("a market was called off and its reward returned");
+  // Forecasts, by team. Nobody joins the third team, which must not hide the others.
+  const teams = [["Builders", accounts.slice(1, 4)], ["Investors", accounts.slice(4, 7)], ["Press", [funder.account]]];
+  const fore = await open(sponsor, {
+    title: "How likely is each launch month?", options: ["April", "July", "Later"],
+    extra: async () => {
+      await sponsor.check("#forecasts");
+      await sponsor.check("#invite-only");
+      await sponsor.check("#grouped");
+      await sponsor.getByRole("button", { name: "Add a group" }).click();
+      for (const [i, [name, who]] of teams.entries()) {
+        await sponsor.fill(`#group-${i}`, name);
+        await sponsor.fill(`#group-list-${i}`, who.map((a) => a.address).join("\n"));
+      }
+    },
+  });
   await second;
   log("six backers in, one with bets on two options");
   await press(sponsor, main, "Update analytics", sponsor.getByText(/^Biggest move: /));
@@ -169,6 +184,15 @@ try {
   log("sponsor decrypted round 2, with movement over time and turnout");
 
   await Promise.all([back(b1, late, "March", 100), back(b2, late, "May", 60), back(b3, late, "March", 40), back(b4, small, "Panels", 70)]);
+  const said = [[70, 30, 0], [50, 30, 20], [100, 0, 0], [10, 60, 30], [0, 80, 20], [20, 40, 40]];
+  await Promise.all(people.map(async (p, i) => {
+    await p.goto(fore);
+    for (const k of [0, 1, 2]) await p.fill(`#spread-${k}`, String(said[i][k]));
+    await p.fill("#back-amount", "100");
+    await p.getByRole("button", { name: "Place private forecast" }).click();
+    await settle(p, p.getByText("Your forecast is in, with 100 USDC behind it"));
+  }));
+  log("six forecasts in, from two teams");
   assert.ok(Date.now() < closes, "bets took longer than the backing period; raise MINUTES");
   log("bets placed in the other two markets");
 
@@ -179,6 +203,9 @@ try {
     press(b4, small, "Reveal the totals", b4.getByText("This market was called off.")),
   ]);
   assert.equal((await sum(b5))[1], "1,000");
+  // Whole stakes: 300, 120, 80, 200, 50 and 250.
+  assert.deepEqual(await b5.locator(".sizes b").allInnerTexts(), ["0", "0", "2", "2", "2", "0"]);
+  await b5.getByText("The three largest backers hold 75% of the money").waitFor();
   assert.equal((await sum(b2))[1], "200");
   log("totals published by backers; the market with one backer revealed nothing");
   await press(b4, small, "Take my stake back", b4.getByText("You've been paid in full."));
@@ -227,6 +254,27 @@ try {
   await b1.waitForFunction(() => !document.querySelector("main .step") || document.querySelector("main .error"));
   assert.equal(await b1.locator("main .error").count(), 0);
   log("500 USDC withdrawn to public");
+
+  await press(b6, fore, "Reveal the totals", b6.getByRole("heading", { name: "April looks most likely, at 42%" }));
+  await press(b6, fore, "Reveal results by group", b6.getByRole("heading", { name: "Builders, 3 backers" }));
+  await b6.getByRole("heading", { name: "Investors, 3 backers" }).waitFor();
+  assert.equal(await b6.getByText(/^Press/).count(), 0);
+  log("forecast totals and both teams' results published by a backer");
+  await sponsor.goto(fore);
+  await sponsor.selectOption("#winner-0", { label: "April" });
+  await sponsor.getByRole("button", { name: "Confirm, this is final" }).click();
+  await settle(sponsor, sponsor.getByRole("heading", { name: "Where the reward went" }));
+  await sponsor.screenshot({ path: `${SHOTS}live-forecast.png`, fullPage: true });
+  const rewards = await Promise.all(people.map(async (p) => {
+    await p.goto(fore);
+    await p.getByRole("button", { name: "Show my forecast" }).click();
+    const line = await p.locator("tr", { has: p.getByRole("cell", { name: "Reward", exact: true }) }).innerText();
+    await p.getByRole("button", { name: /^Claim/ }).click();
+    await settle(p, p.getByText("You've been paid in full."));
+    return Number(line.replaceAll(",", "").match(/([\d.]+) USDC/)[1]);
+  }));
+  assert.ok(Math.abs(rewards.reduce((a, b) => a + b, 0) - 1000) < 0.05, rewards.join());
+  log(`forecasters paid by accuracy: ${rewards.join(", ")}`);
   if (problems.length) console.log("console:", problems.map((p) => p.slice(0, 300)).join("\n"));
   log("PASS");
 } catch (e) {

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { money } from "./chain";
 import { when } from "./app-context";
 
-export interface Figures { participants: number; totals: readonly bigint[]; backers: readonly number[] }
+export interface Figures { participants: number; totals: readonly bigint[]; backers: readonly number[]; atLeast?: readonly number[] }
 
 const pct = (v: number) => `${(v * 100).toFixed(v > 0 && v < 0.1 ? 1 : 0)}%`;
 const shares = (v: readonly number[]) => {
@@ -11,12 +11,16 @@ const shares = (v: readonly number[]) => {
 };
 
 /** The one-sentence finding, computed from the figures. */
-export function headline(options: readonly string[], f: Figures): string {
+export function headline(options: readonly string[], f: Figures, forecasts = false): string {
   const m = f.totals.map(Number);
   const top = m.indexOf(Math.max(...m));
   if (!m[top]) return "No figures to show yet";
   const people = f.backers.indexOf(Math.max(...f.backers));
   const share = pct(shares(m)[top]);
+  if (forecasts && share !== "0%") {
+    const tied = options.filter((_, i) => m[i] === m[top]);
+    return tied.length > 1 ? `${tied.slice(0, -1).join(", ")} and ${tied.at(-1)} look equally likely, at ${share}` : `${options[top]} looks most likely, at ${share}`;
+  }
   const level = options.filter((_, i) => m[i] === m[top]);
   if (level.length > 1) return `${level.slice(0, -1).join(", ")} and ${level.at(-1)} are level on ${share} of the money`;
   return f.backers[people] > f.backers[top]
@@ -89,6 +93,61 @@ function Gap({ options, money: m, people: p }: { options: readonly string[]; mon
               <i className="people" style={{ left: at(p[i]) }} /><i className="money" style={{ left: at(m[i]) }} />
             </span>
             <span className="says">{points(i) === 0 ? "in step" : `${points(i)} points more ${gap[i] > 0 ? "money" : "people"}`}</span>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** Backers by size of stake: counts per band, never one person's amount. */
+export function Sizes({ figures, minStake, edges, top }: { figures: Figures; minStake: bigint; edges: readonly bigint[]; top?: bigint }) {
+  const n = figures.participants;
+  const reach = [n, ...(figures.atLeast ?? [])];
+  if (!n || reach.length < 2) return null;
+  const from = [minStake, ...edges];
+  const bands = reach.map((c, i) => ({ n: c - (reach[i + 1] ?? 0), from: from[i], to: from[i + 1] as bigint | undefined }));
+  const most = Math.max(...bands.map((b) => b.n));
+  // Which band holds the i-th smallest stake.
+  const holds = (i: number) => { let seen = 0; return bands.findIndex((b) => (seen += b.n) > i); };
+  const low = bands[holds(Math.floor((n - 1) / 2))], high = bands[holds(Math.floor(n / 2))];
+  const total = figures.totals.reduce((a, b) => a + b, 0n);
+  return (
+    <>
+      <h3>How much people staked</h3>
+      <p>The median stake is {high.to === undefined ? `${money(low.from)} USDC or more` : `between ${money(low.from)} and ${money(high.to)} USDC`}.{" "}
+        {top !== undefined && (top > 0n && total > 0n ? `The three largest backers hold ${pct(Number(top) / Number(total))} of the money.` : "The share held by the largest backers shows once six people have taken part.")}</p>
+      <div className="sizes">
+        {bands.map((b) => (
+          <div key={String(b.from)} title={`${b.n} ${b.n === 1 ? "backer" : "backers"}`}>
+            <b>{b.n}</b><i style={{ height: `${(b.n / most) * 90}px` }} />
+            <span>{b.to === undefined ? `${money(b.from)}+` : `${money(b.from)} to ${money(b.to)}`}</span>
+          </div>
+        ))}
+      </div>
+      <p className="hint">Backers by whole stake, in USDC. Each band starts at its first amount.</p>
+    </>
+  );
+}
+
+/** One panel per team or role, on one scale. */
+export function Groups({ options, groups }: { options: readonly string[]; groups: readonly { name: string; participants: number; totals: readonly bigint[]; backers: readonly number[] }[] }) {
+  const all = groups.filter((g) => g.participants > 0).map((g) => ({ ...g, m: shares(g.totals.map(Number)), p: shares([...g.backers]) }));
+  const most = Math.max(...all.flatMap((g) => [...g.m, ...g.p]), 0.01);
+  return (
+    <>
+      <p className="legend"><span className="key money" /> Share of money <span className="key people" /> Share of backers</p>
+      <div className="panels">
+        {all.map((g) => (
+          <div key={g.name}>
+            <h4>{g.name}, {g.participants} backers</h4>
+            {options.map((o, i) => (
+              <div className="opt" key={i}>
+                <span className="name">{o}</span>
+                <span className="bar"><i className="money" style={{ width: `${(g.m[i] / most) * 75}%` }} /><b>{pct(g.m[i])}</b></span>
+                <span className="bar"><i className="people" style={{ width: `${(g.p[i] / most) * 75}%` }} /><b>{pct(g.p[i])}</b></span>
+              </div>
+            ))}
           </div>
         ))}
       </div>

@@ -16,6 +16,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IConfidentialToken} from "./IConfidentialToken.sol";
 
+import {MarketBase} from "./MarketBase.sol";
+
 /// @title OpportunityMarketV2
 /// @notice A sponsor lists options and funds a reward pool. Backers stake
 ///         confidential tokens on the option they believe in. The option and
@@ -47,190 +49,19 @@ import {IConfidentialToken} from "./IConfidentialToken.sol";
 ///
 /// @dev Deployed as an EIP-1167 clone, so the coprocessor is configured in
 ///      initialize(), not a constructor.
-contract OpportunityMarketV2 {
+contract OpportunityMarketV2 is MarketBase {
     using SafeERC20 for IERC20;
-
-    /*//////////////////////////////////////////////////////////////
-                                TYPES
-    //////////////////////////////////////////////////////////////*/
-
-    /// @notice How the pool is split. sliceBps[i] goes to backers of the i-th
-    ///         named winner, shared by stake; participationBps goes to every
-    ///         backer, equally or by stake. Everything sums to 10_000.
-    struct RewardRules {
-        uint16 participationBps;
-        bool participationByStake;
-        uint16[] sliceBps;
-    }
-
-    struct Config {
-        string metadata; // title/description text or a URI
-        string[] options;
-        uint40 closesAt; // backing ends
-        uint40 resolveBy; // after this, unresolved markets pay every backer by stake
-        uint64 minStake; // confidential-token units
-        uint64 rewardPool; // confidential-token units
-        uint16 crowd; // smallest group whose totals are ever shown
-        bool inviteOnly;
-        bool openListing; // backers may add options too
-        bool sealedRules; // true: only `commitment` is stored until resolution
-        bytes32 commitment; // keccak256(abi.encode(rules, salt)) when sealed
-        RewardRules rules; // when announced
-        address[] invites;
-    }
-
-    enum Phase {
-        Open, // backing
-        Closed, // waiting for the totals to be decrypted
-        Resolving, // totals public, waiting for the sponsor
-        Settled, // rewards claimable
-        Void // stakes (and the sponsor's pool) returned
-    }
-
-    /*//////////////////////////////////////////////////////////////
-                              CONSTANTS
-    //////////////////////////////////////////////////////////////*/
-
-    uint256 public constant VERSION = 2;
-    uint256 public constant MAX_OPTIONS = 12;
-    uint256 public constant MAX_WINNERS = 5;
-    uint256 public constant MIN_CROWD = 3;
-    uint256 internal constant BPS = 10_000;
-    /// @notice If nobody could publish the totals this long after resolveBy
-    ///         (e.g. a decryption outage), the market can be voided.
-    uint256 public constant ABANDON_DELAY = 30 days;
-
-    /*//////////////////////////////////////////////////////////////
-                               STORAGE
-    //////////////////////////////////////////////////////////////*/
-
-    bool internal _initialized;
-    bool public inviteOnly;
-    bool public openListing;
-    bool public sealedRules;
-    bool public resultsRequested;
-    bool public resultsPublished;
-    bool public settled;
-    bool public voided;
-    bool public poolWithdrawn;
-    /// @notice True when the sponsor missed resolveBy and the default split applied.
-    bool public settledByDefault;
-
-    address public sponsor;
-    uint40 public openedAt;
-    uint40 public closesAt;
-    uint40 public resolveBy;
-    uint16 public crowd;
-    IConfidentialToken public token;
-    uint64 public minStake;
-    uint64 public rewardPool;
-    bytes32 public commitment;
-    string public metadata;
-
-    string[] internal _options;
-    RewardRules internal _rules;
-    uint256[] internal _winners;
-
-    mapping(address => bool) public invited;
-
-    /// @notice Wallets that called back(). A wallet whose bet was refused
-    ///         under encryption (too small, or no funds) is in here too.
-    address[] public wallets;
-    mapping(address => bool) public hasCalledBack;
-    uint40[] internal _joinedAt;
-    uint40[] internal _betAt;
-    /// @notice Wallets invited so far, for turnout in invite-only markets.
-    uint256 public inviteCount;
-
-    // Encrypted, per option.
-    mapping(uint256 => euint64) internal _total;
-    mapping(uint256 => euint32) internal _backers;
-    euint32 internal _participants;
-
-    /// @dev What the sponsor may read. Each refresh adds a round, so their
-    ///      history can be charted without searching event logs.
-    struct Round {
-        uint40 at;
-        euint32 participants;
-        euint64[] totals;
-        euint32[] backers;
-    }
-
-    Round[] internal _rounds;
-
-    // Encrypted, per backer.
-    mapping(address => mapping(uint256 => euint64)) internal _stake;
-    mapping(address => mapping(uint256 => ebool)) internal _backed;
-    mapping(address => euint64) internal _stakeSum;
-    mapping(address => ebool) internal _tookPart;
-
-    // Encrypted until publishResults, then public.
-    bytes32[] internal _resultHandles;
-    uint64[] internal _finalTotals;
-    uint32[] internal _finalBackers;
-    uint32 public finalParticipants;
-    uint256 public finalStaked;
-
-    // Settlement.
-    mapping(uint256 => uint64) public winnerPool; // option => its slice of the pool
-    uint64 public equalShare; // paid to each backer
-    uint64 public byStakePool; // shared by all backers, by stake
-    /// @dev Reward per staked unit as 64.64 fixed point, see _rate.
-    mapping(uint256 => uint128) internal _winnerRate;
-    uint128 internal _byStakeRate;
-
-    mapping(address => bool) public stakeReturned;
-    mapping(address => bool) public rewardClaimed;
-
-    /*//////////////////////////////////////////////////////////////
-                           EVENTS AND ERRORS
-    //////////////////////////////////////////////////////////////*/
-
-    event OptionListed(uint256 indexed option, address indexed lister, string text);
-    event Invited(address indexed account);
-    event Backed(address indexed account);
-    event AnalyticsRefreshed(uint256 indexed round);
-    event ResultsRequested(bytes32[] handles);
-    event ResultsPublished(uint32 participants, uint64[] totals, uint32[] backers);
-    event Resolved(uint256[] winners, RewardRules rules, bool byDefault);
-    event Voided();
-    event Paid(address indexed account);
-    event PoolWithdrawn(uint64 amount);
-
-    error AlreadyInitialized();
-    error OnlySponsor();
-    error BadConfig();
-    error BadRules();
-    error BadWinners();
-    error WrongPhase();
-    error NotInvited();
-    error SponsorCannotBack();
-    error TooManyOptions();
-    error EmptyText();
-    error ListingClosed();
-    error AnalyticsFrozen();
-    error AlreadyBacked();
-    error CommitmentMismatch();
-    error TooEarly();
-    error BadResults();
-    error NothingToClaim();
-
-    modifier onlySponsor() {
-        if (msg.sender != sponsor) revert OnlySponsor();
-        _;
-    }
-
-    modifier inPhase(Phase p) {
-        if (phase() != p) revert WrongPhase();
-        _;
-    }
 
     /*//////////////////////////////////////////////////////////////
                                 SETUP
     //////////////////////////////////////////////////////////////*/
 
-    constructor() {
-        _initialized = true; // the implementation itself is never used
+    /// @notice Where calls this contract doesn't know are delegated: fixed at
+    ///         deployment, the same for every market, and not upgradeable.
+    address public immutable analytics;
+
+    constructor(address analytics_) {
+        analytics = analytics_;
     }
 
     /// @notice Called by the factory in the transaction that clones this
@@ -243,7 +74,7 @@ contract OpportunityMarketV2 {
 
         if (
             sponsor_ == address(0) || c.closesAt <= block.timestamp || c.resolveBy <= c.closesAt || c.crowd < MIN_CROWD
-                || c.minStake == 0 || c.rewardPool == 0 || c.options.length < 2 || bytes(c.metadata).length == 0
+                || c.minStake == 0 || c.minStake > type(uint64).max / 100 || c.rewardPool == 0 || c.options.length < 2 || bytes(c.metadata).length == 0
         ) revert BadConfig();
 
         sponsor = sponsor_;
@@ -257,6 +88,16 @@ contract OpportunityMarketV2 {
         crowd = c.crowd;
         inviteOnly = c.inviteOnly;
         openListing = c.openListing;
+        forecasts = c.forecasts;
+        for (uint256 i; i < c.groups.length; ++i) {
+            _groups.push(c.groups[i]);
+        }
+
+        // Labels only make sense on a list the sponsor writes.
+        if (c.groups.length != 0 && (!c.inviteOnly || c.groups.length < 2 || c.groups.length > MAX_GROUPS)) {
+            revert BadConfig();
+        }
+        if (c.inviteGroups.length != (c.groups.length == 0 ? 0 : c.invites.length)) revert BadConfig();
 
         if (c.sealedRules) {
             if (c.commitment == bytes32(0)) revert BadRules();
@@ -267,12 +108,23 @@ contract OpportunityMarketV2 {
             _rules = c.rules;
         }
 
-        _participants = _own(FHE.asEuint32(0));
+        euint32 none = _own(FHE.asEuint32(0));
+        euint64 nothing = _own(FHE.asEuint64(0));
+        _participants = none;
+        _spreadTotal = nothing;
+        for (uint256 i; i < EDGES; ++i) {
+            _atLeast[i] = none;
+        }
+        for (uint256 i; i < TOP; ++i) {
+            _top[i] = nothing;
+        }
 
         for (uint256 i; i < c.options.length; ++i) {
             _list(c.options[i], sponsor_);
         }
-        _invite(c.invites);
+        for (uint256 i; i < c.invites.length; ++i) {
+            _invite(c.invites[i], c.groups.length == 0 ? 0 : c.inviteGroups[i]);
+        }
 
         IERC20 underlying = IERC20(token_.underlying());
         uint256 raw = uint256(c.rewardPool) * token_.rate();
@@ -289,8 +141,12 @@ contract OpportunityMarketV2 {
         _list(text, msg.sender);
     }
 
-    function invite(address[] calldata accounts) external onlySponsor inPhase(Phase.Open) {
-        _invite(accounts);
+    /// @param group The group these wallets belong to, 1-based; 0 in a market
+    ///        without groups. A wallet already invited keeps its group.
+    function invite(address[] calldata accounts, uint8 group) external onlySponsor inPhase(Phase.Open) {
+        for (uint256 i; i < accounts.length; ++i) {
+            _invite(accounts[i], group);
+        }
     }
 
     /// @notice Calls the market off. Only while nobody has tried to back it:
@@ -322,14 +178,8 @@ contract OpportunityMarketV2 {
         external
         inPhase(Phase.Open)
     {
-        if (msg.sender == sponsor) revert SponsorCannotBack();
-        if (inviteOnly && !invited[msg.sender]) revert NotInvited();
-        if (!hasCalledBack[msg.sender]) {
-            hasCalledBack[msg.sender] = true;
-            wallets.push(msg.sender);
-            _joinedAt.push(uint40(block.timestamp));
-        }
-        _betAt.push(uint40(block.timestamp));
+        if (forecasts) revert WrongMode();
+        _enter();
 
         euint8 option = FHE.fromExternal(optionInput, proof);
         euint64 amount = FHE.fromExternal(amountInput, proof);
@@ -346,8 +196,6 @@ contract OpportunityMarketV2 {
         for (uint256 k; k < n; ++k) {
             ebool hit = FHE.and(FHE.eq(option, uint8(k)), funded);
             euint64 added = FHE.select(hit, moved, FHE.asEuint64(0));
-            _total[k] = _own(FHE.add(_total[k], added));
-
             ebool before = _backed[msg.sender][k];
             ebool isNew = hit;
             if (FHE.isInitialized(before)) {
@@ -359,125 +207,11 @@ contract OpportunityMarketV2 {
                 _stake[msg.sender][k] = _own(added);
             }
             FHE.allow(_stake[msg.sender][k], msg.sender);
-            _backers[k] = _own(FHE.add(_backers[k], FHE.asEuint32(isNew)));
+            _count(k, added, isNew);
         }
 
-        ebool tookPart = _tookPart[msg.sender];
-        ebool joined;
-        if (FHE.isInitialized(tookPart)) {
-            joined = FHE.and(funded, FHE.not(tookPart));
-            _tookPart[msg.sender] = _own(FHE.or(tookPart, funded));
-            _stakeSum[msg.sender] = _own(FHE.add(_stakeSum[msg.sender], moved));
-        } else {
-            joined = funded;
-            _tookPart[msg.sender] = _own(funded);
-            _stakeSum[msg.sender] = _own(moved);
-        }
-        FHE.allow(_stakeSum[msg.sender], msg.sender);
-        _participants = _own(FHE.add(_participants, FHE.asEuint32(joined)));
-
+        _settleStake(moved, funded);
         emit Backed(msg.sender);
-    }
-
-    /*//////////////////////////////////////////////////////////////
-                          SPONSOR ANALYTICS
-    //////////////////////////////////////////////////////////////*/
-
-    /// @notice Updates the totals and backer counts the sponsor can decrypt.
-    ///         The check that at least `crowd` new funded backers joined since
-    ///         the last update happens under encryption: if they haven't, the
-    ///         sponsor simply gets the previous figures again.
-    function refreshAnalytics() external onlySponsor inPhase(Phase.Open) {
-        if (block.timestamp >= analyticsFreezeAt()) revert AnalyticsFrozen();
-
-        uint256 r = _rounds.length;
-        _rounds.push();
-        Round storage next = _rounds[r];
-        next.at = uint40(block.timestamp);
-
-        euint32 seen = r == 0 ? FHE.asEuint32(0) : _rounds[r - 1].participants;
-        ebool ready = FHE.ge(FHE.sub(_participants, seen), uint32(crowd));
-        uint256 had = r == 0 ? 0 : _rounds[r - 1].totals.length;
-        uint256 n = _options.length;
-        for (uint256 k; k < n; ++k) {
-            // Options added since the last round have no previous value.
-            euint64 oldTotal = k < had ? _rounds[r - 1].totals[k] : FHE.asEuint64(0);
-            euint32 oldBackers = k < had ? _rounds[r - 1].backers[k] : FHE.asEuint32(0);
-            euint64 total = _own(FHE.select(ready, _total[k], oldTotal));
-            euint32 backers = _own(FHE.select(ready, _backers[k], oldBackers));
-            FHE.allow(total, sponsor);
-            FHE.allow(backers, sponsor);
-            next.totals.push(total);
-            next.backers.push(backers);
-        }
-        next.participants = _own(FHE.select(ready, _participants, seen));
-        FHE.allow(next.participants, sponsor);
-
-        emit AnalyticsRefreshed(r);
-    }
-
-    /// @notice Refreshes stop here, so the backers who join after the last
-    ///         one are a larger group when the final totals come out.
-    function analyticsFreezeAt() public view returns (uint256) {
-        return closesAt - (uint256(closesAt) - openedAt) / 4;
-    }
-
-    /*//////////////////////////////////////////////////////////////
-                               RESULTS
-    //////////////////////////////////////////////////////////////*/
-
-    /// @notice After close, anyone can ask for the totals to be decrypted.
-    ///         If fewer than `crowd` backers took part, the values released
-    ///         are all zero, whatever was staked.
-    function requestResults() external inPhase(Phase.Closed) {
-        if (resultsRequested) revert WrongPhase();
-        resultsRequested = true;
-
-        // Too few wallets even tried: no need to decrypt anything.
-        if (wallets.length < crowd) {
-            _void();
-            return;
-        }
-
-        ebool enough = FHE.ge(_participants, uint32(crowd));
-        uint256 n = _options.length;
-        bytes32[] memory handles = new bytes32[](1 + 2 * n);
-        handles[0] = euint32.unwrap(_reveal(FHE.select(enough, _participants, FHE.asEuint32(0))));
-        for (uint256 k; k < n; ++k) {
-            euint64 t = _own(FHE.select(enough, _total[k], FHE.asEuint64(0)));
-            FHE.makePubliclyDecryptable(t);
-            handles[1 + k] = euint64.unwrap(t);
-            handles[1 + n + k] = euint32.unwrap(_reveal(FHE.select(enough, _backers[k], FHE.asEuint32(0))));
-        }
-        _resultHandles = handles;
-        emit ResultsRequested(handles);
-    }
-
-    /// @notice Anyone can submit the decrypted totals; the KMS signatures
-    ///         over exactly these handles are what's trusted, not the caller.
-    function publishResults(bytes calldata cleartexts, bytes calldata decryptionProof) external inPhase(Phase.Closed) {
-        if (!resultsRequested) revert WrongPhase();
-        uint256 n = _options.length;
-        if (cleartexts.length != 32 * (1 + 2 * n)) revert BadResults();
-        FHE.checkSignatures(_resultHandles, cleartexts, decryptionProof);
-
-        resultsPublished = true;
-        uint32 participants = uint32(_word(cleartexts, 0));
-        if (participants == 0) {
-            _void();
-            return;
-        }
-
-        uint256 sum;
-        for (uint256 k; k < n; ++k) {
-            uint64 t = uint64(_word(cleartexts, 1 + k));
-            _finalTotals.push(t);
-            _finalBackers.push(uint32(_word(cleartexts, 1 + n + k)));
-            sum += t;
-        }
-        finalParticipants = participants;
-        finalStaked = sum;
-        emit ResultsPublished(participants, _finalTotals, _finalBackers);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -505,6 +239,8 @@ contract OpportunityMarketV2 {
         uint256 w = winners_.length;
         if (w != rules_.sliceBps.length) revert BadWinners();
 
+        if (forecasts) return _resolveForecast(winners_, rules_);
+
         uint256 pool = rewardPool;
         uint256 left = pool;
         uint256 shared; // slices whose option nobody backed
@@ -525,7 +261,34 @@ contract OpportunityMarketV2 {
             }
         }
 
-        // `left` is the participation part, plus rounding.
+        _finish(winners_, rules_, left, shared);
+    }
+
+    /// @dev Pays a forecast market's slice by stake and accuracy together.
+    ///      A backer's score is 10_000 + 200 x (their % on the winner) - (sum
+    ///      of their squared %s), from 0 to 20_000: the Brier score, turned so
+    ///      that more is better. Each earns
+    ///
+    ///        slice x stake / T x (1 + score / 20_000 - average / 20_000)
+    ///
+    ///      where T is all stakes and `average` weights scores by stake. This
+    ///      always pays out exactly the slice, and nobody can earn more by
+    ///      forecasting something they don't believe.
+    function _resolveForecast(uint256[] calldata winners_, RewardRules calldata rules_) internal {
+        uint256 k = winners_[0];
+        if (winners_.length != 1 || k >= _options.length) revert BadWinners();
+        uint256 slice = (uint256(rewardPool) * rules_.sliceBps[0]) / BPS;
+        uint256 full = 20_000 * finalStaked;
+        // Stake x score, summed over everyone.
+        uint256 scored = 10_000 * finalStaked + 200 * uint256(_finalTotals[k]) - finalSpread;
+        winnerPool[k] = uint64(slice);
+        _scoreRate = _rate(slice, full);
+        _finish(winners_, rules_, rewardPool - slice, 0);
+        _byStakeRate += uint128(((slice << 64) * (full - scored)) / (full * finalStaked));
+    }
+
+    /// @dev `left` is the participation part, plus rounding.
+    function _finish(uint256[] calldata winners_, RewardRules calldata rules_, uint256 left, uint256 shared) internal {
         if (rules_.participationByStake || rules_.participationBps == 0) shared += left;
         else equalShare = uint64(left / finalParticipants);
         byStakePool = uint64(shared);
@@ -611,7 +374,8 @@ contract OpportunityMarketV2 {
     ///      most rewardPool < 2^64. Rounds down by at most 1 unit.
     function _reward(address account) internal returns (euint64) {
         euint128 sum;
-        for (uint256 i; i < _winners.length; ++i) {
+        if (forecasts) sum = _addShare(sum, _scored(account), _scoreRate);
+        for (uint256 i; i < _winners.length && !forecasts; ++i) {
             uint256 k = _winners[i];
             sum = _addShare(sum, _stake[account][k], _winnerRate[k]);
         }
@@ -621,6 +385,16 @@ contract OpportunityMarketV2 {
             sum = _plus(sum, FHE.select(_tookPart[account], share, FHE.asEuint128(0)));
         }
         return FHE.isInitialized(sum) ? FHE.asEuint64(FHE.shr(sum, uint8(64))) : FHE.asEuint64(0);
+    }
+
+    /// @dev Stake x score on the winner; see _resolveForecast. Exact, and below
+    ///      2^55 because of MAX_FORECAST_STAKE.
+    function _scored(address account) internal returns (euint64 v) {
+        if (_scoreRate == 0) return v;
+        v = FHE.mul(_stakeSum[account], uint64(10_000));
+        euint64 onWinner = _stake[account][_winners[0]];
+        if (FHE.isInitialized(onWinner)) v = FHE.add(v, FHE.mul(onWinner, uint64(200)));
+        v = FHE.sub(v, _spread[account]);
     }
 
     function _addShare(euint128 sum, euint64 stake, uint128 rate) internal returns (euint128) {
@@ -634,76 +408,12 @@ contract OpportunityMarketV2 {
     }
 
     /*//////////////////////////////////////////////////////////////
-                                VIEWS
-    //////////////////////////////////////////////////////////////*/
-
-    function phase() public view returns (Phase) {
-        if (voided) return Phase.Void;
-        if (settled) return Phase.Settled;
-        if (block.timestamp < closesAt) return Phase.Open;
-        return resultsPublished ? Phase.Resolving : Phase.Closed;
-    }
-
-    function options() external view returns (string[] memory) {
-        return _options;
-    }
-
-    function walletCount() external view returns (uint256) {
-        return wallets.length;
-    }
-
-    /// @notice The reward rules; empty while they're sealed.
-    function rules() external view returns (RewardRules memory) {
-        return _rules;
-    }
-
-    function winners() external view returns (uint256[] memory) {
-        return _winners;
-    }
-
-    /// @notice A backer's encrypted stake per option and in total. Only that
-    ///         backer can decrypt these.
-    function positionOf(address account) external view returns (euint64[] memory stakes, euint64 total) {
-        uint256 n = _options.length;
-        stakes = new euint64[](n);
-        for (uint256 k; k < n; ++k) {
-            stakes[k] = _stake[account][k];
-        }
-        total = _stakeSum[account];
-    }
-
-    /// @notice Every analytics round so far. Only the sponsor can decrypt the
-    ///         values inside.
-    function rounds() external view returns (Round[] memory) {
-        return _rounds;
-    }
-
-    /// @notice When each wallet first called back(), in `wallets` order.
-    function joinTimes() external view returns (uint40[] memory) {
-        return _joinedAt;
-    }
-
-    /// @notice When each bet was placed. Public anyway, from the Backed events.
-    function betTimes() external view returns (uint40[] memory) {
-        return _betAt;
-    }
-
-    /// @notice Handles to pass to publicDecrypt, in publishResults order.
-    function resultHandles() external view returns (bytes32[] memory) {
-        return _resultHandles;
-    }
-
-    function results() external view returns (uint32 participants, uint64[] memory totals, uint32[] memory backers) {
-        return (finalParticipants, _finalTotals, _finalBackers);
-    }
-
-    /*//////////////////////////////////////////////////////////////
                               INTERNALS
     //////////////////////////////////////////////////////////////*/
 
     function _list(string calldata text, address lister) internal {
         uint256 k = _options.length;
-        if (k >= MAX_OPTIONS) revert TooManyOptions();
+        if (k >= (forecasts ? MAX_FORECAST_OPTIONS : MAX_OPTIONS)) revert TooManyOptions();
         if (bytes(text).length == 0) revert EmptyText();
         _options.push(text);
         euint64 zero64 = _own(FHE.asEuint64(0));
@@ -713,17 +423,20 @@ contract OpportunityMarketV2 {
         emit OptionListed(k, lister, text);
     }
 
-    function _invite(address[] calldata accounts) internal {
-        for (uint256 i; i < accounts.length; ++i) {
-            if (invited[accounts[i]]) continue;
-            invited[accounts[i]] = true;
-            ++inviteCount;
-            emit Invited(accounts[i]);
-        }
+    function _invite(address account, uint8 group) internal {
+        if (invited[account]) return;
+        // Everyone is in a group or nobody is: a leftover few could otherwise
+        // be worked out by subtraction.
+        if (_groups.length == 0 ? group != 0 : group == 0 || group > _groups.length) revert BadConfig();
+        invited[account] = true;
+        groupOf[account] = group;
+        ++inviteCount;
+        emit Invited(account);
     }
 
-    function _checkRules(RewardRules calldata r) internal pure {
+    function _checkRules(RewardRules calldata r) internal view {
         if (r.sliceBps.length > MAX_WINNERS) revert BadRules();
+        if (forecasts && r.sliceBps.length != 1) revert BadRules();
         uint256 sum = r.participationBps;
         for (uint256 i; i < r.sliceBps.length; ++i) {
             if (r.sliceBps[i] == 0) revert BadRules();
@@ -732,28 +445,16 @@ contract OpportunityMarketV2 {
         if (sum != BPS) revert BadRules();
     }
 
-    function _void() internal {
-        voided = true;
-        emit Voided();
-    }
-
-    function _word(bytes calldata data, uint256 i) internal pure returns (uint256) {
-        return uint256(bytes32(data[32 * i:32 * i + 32]));
-    }
-
-    function _own(ebool v) internal returns (ebool) {
-        return FHE.allowThis(v);
-    }
-
-    function _own(euint32 v) internal returns (euint32) {
-        return FHE.allowThis(v);
-    }
-
-    function _own(euint64 v) internal returns (euint64) {
-        return FHE.allowThis(v);
-    }
-
-    function _reveal(euint32 v) internal returns (euint32) {
-        return FHE.makePubliclyDecryptable(FHE.allowThis(v));
+    /// @dev Everything in MarketAnalytics, run on this market's own storage.
+    fallback() external {
+        address to = analytics;
+        assembly {
+            calldatacopy(0, 0, calldatasize())
+            let ok := delegatecall(gas(), to, 0, calldatasize(), 0, 0)
+            returndatacopy(0, 0, returndatasize())
+            switch ok
+            case 0 { revert(0, returndatasize()) }
+            default { return(0, returndatasize()) }
+        }
     }
 }

@@ -34,7 +34,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
     }
 
     function test_Create_RevertsWithoutPoolFunds() public {
-        Market.Config memory cfg = _config(3);
+        MarketBase.Config memory cfg = _config(3);
         vm.prank(sponsor);
         vm.expectRevert();
         factory.createMarket(cfg);
@@ -45,31 +45,31 @@ contract OpportunityMarketV2Test is MarketTestBase {
         vm.startPrank(sponsor);
         usd.approve(address(factory), type(uint256).max);
 
-        Market.Config memory cfg = _config(3);
+        MarketBase.Config memory cfg = _config(3);
         cfg.crowd = 2;
-        vm.expectRevert(Market.BadConfig.selector);
+        vm.expectRevert(MarketBase.BadConfig.selector);
         factory.createMarket(cfg);
 
         cfg = _config(1);
-        vm.expectRevert(Market.BadConfig.selector);
+        vm.expectRevert(MarketBase.BadConfig.selector);
         factory.createMarket(cfg);
 
         cfg = _config(13);
-        vm.expectRevert(Market.TooManyOptions.selector);
+        vm.expectRevert(MarketBase.TooManyOptions.selector);
         factory.createMarket(cfg);
 
         cfg = _config(3);
         cfg.rules.participationBps = 1; // sums to 10_001
-        vm.expectRevert(Market.BadRules.selector);
+        vm.expectRevert(MarketBase.BadRules.selector);
         factory.createMarket(cfg);
         vm.stopPrank();
     }
 
     function test_CannotBeInitializedTwice() public {
-        vm.expectRevert(Market.AlreadyInitialized.selector);
+        vm.expectRevert(MarketBase.AlreadyInitialized.selector);
         m.initialize(sponsor, cusd, _config(3));
         Market impl = Market(factory.implementation());
-        vm.expectRevert(Market.AlreadyInitialized.selector);
+        vm.expectRevert(MarketBase.AlreadyInitialized.selector);
         impl.initialize(sponsor, cusd, _config(3));
     }
 
@@ -77,7 +77,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
 
     function test_Back_BackerCanReadOwnPosition() public {
         _join(a, 1, 100 * U);
-        (euint64[] memory s, euint64 total) = m.positionOf(a);
+        (euint64[] memory s, euint64 total) = _x().positionOf(a);
         assertEq(decrypt(s[0], address(m), "a"), 0);
         assertEq(decrypt(s[1], address(m), "a"), 100 * U);
         assertEq(decrypt(total, address(m), "a"), 100 * U);
@@ -88,7 +88,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
     function test_Back_SponsorCannotReadABet() public {
         _three();
         _refresh();
-        (euint64[] memory s, euint64 total) = m.positionOf(a);
+        (euint64[] memory s, euint64 total) = _x().positionOf(a);
         for (uint256 k; k < 3; ++k) {
             assertFalse(_allowed(euint64.unwrap(s[k]), sponsor));
         }
@@ -103,7 +103,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
         _back(a, 1, 101 * U); // over the balance
         _back(a, 3, 50 * U); // no such option
         _back(a, 255, 50 * U);
-        (, euint64 total) = m.positionOf(a);
+        (, euint64 total) = _x().positionOf(a);
         assertEq(plaintextOf(total), 0);
         assertEq(_balance(a), 100 * U);
     }
@@ -115,11 +115,11 @@ contract OpportunityMarketV2Test is MarketTestBase {
         _back(a, 2, 20 * U);
         _join(b, 1, 50 * U);
         _join(c, 0, 50 * U);
-        assertEq(m.betTimes().length, 5);
-        assertEq(m.joinTimes().length, 3);
+        assertEq(_x().betTimes().length, 5);
+        assertEq(_x().joinTimes().length, 3);
         _close();
         _publish();
-        (uint32 n, uint64[] memory t, uint32[] memory k) = m.results();
+        (uint32 n, uint64[] memory t, uint32[] memory k) = _x().results();
         assertEq(n, 3);
         assertEq(t[0], 50 * U);
         assertEq(t[1], 130 * U);
@@ -130,25 +130,25 @@ contract OpportunityMarketV2Test is MarketTestBase {
     }
 
     function test_Back_InviteOnly() public {
-        Market.Config memory cfg = _config(3);
+        MarketBase.Config memory cfg = _config(3);
         cfg.inviteOnly = true;
         cfg.invites = new address[](1);
         cfg.invites[0] = a;
         m = _create(cfg);
         _join(a, 1, 100 * U);
         _fund(b, 100 * U);
-        vm.expectRevert(Market.NotInvited.selector);
+        vm.expectRevert(MarketBase.NotInvited.selector);
         this.backExternal(b, 1, 100 * U);
 
         address[] memory more = new address[](1);
         more[0] = b;
         vm.prank(sponsor);
-        m.invite(more);
+        m.invite(more, 0);
         vm.prank(sponsor);
-        m.invite(more); // twice: counted once
+        m.invite(more, 0); // twice: counted once
         assertEq(m.inviteCount(), 2);
         _back(b, 1, 100 * U);
-        assertEq(m.walletCount(), 2);
+        assertEq(_x().walletCount(), 2);
     }
 
     function backExternal(address who, uint8 o, uint64 amt) external {
@@ -157,7 +157,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
 
     function test_Back_SponsorRefused() public {
         _fund(sponsor, 100 * U);
-        vm.expectRevert(Market.SponsorCannotBack.selector);
+        vm.expectRevert(MarketBase.SponsorCannotBack.selector);
         this.backExternal(sponsor, 1, 100 * U);
     }
 
@@ -166,20 +166,20 @@ contract OpportunityMarketV2Test is MarketTestBase {
         _three();
         _fund(d, 500 * U);
         _close();
-        vm.expectRevert(Market.WrongPhase.selector);
+        vm.expectRevert(MarketBase.WrongPhase.selector);
         this.backExternal(d, 1, 500 * U);
         _publish();
         _resolve(_one(1), _winnerOnly());
-        vm.expectRevert(Market.WrongPhase.selector);
+        vm.expectRevert(MarketBase.WrongPhase.selector);
         this.backExternal(d, 1, 500 * U);
     }
 
     function test_ListOption_OpenListing() public {
         vm.prank(a);
-        vm.expectRevert(Market.ListingClosed.selector);
+        vm.expectRevert(MarketBase.ListingClosed.selector);
         m.listOption("late idea");
 
-        Market.Config memory cfg = _config(3);
+        MarketBase.Config memory cfg = _config(3);
         cfg.openListing = true;
         m = _create(cfg);
         _join(a, 1, 100 * U); // backed before the new option existed
@@ -202,8 +202,8 @@ contract OpportunityMarketV2Test is MarketTestBase {
     // ------------------------------------------------------------ analytics
 
     function _seen() internal returns (uint32 n, uint64[] memory t, uint32[] memory k) {
-        Market.Round[] memory all = m.rounds();
-        Market.Round memory last = all[all.length - 1];
+        MarketBase.Round[] memory all = _x().rounds();
+        MarketBase.Round memory last = all[all.length - 1];
         (euint32 en, euint64[] memory et, euint32[] memory ek) = (last.participants, last.totals, last.backers);
         n = decrypt(en, address(m), "sponsor");
         t = new uint64[](et.length);
@@ -254,7 +254,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
     function test_Analytics_LiveTotalsStayUnreadable() public {
         _join(a, 1, 100 * U);
         _refresh();
-        euint64[] memory t = m.rounds()[0].totals;
+        euint64[] memory t = _x().rounds()[0].totals;
         assertTrue(_allowed(euint64.unwrap(t[1]), sponsor));
         assertFalse(_allowed(euint64.unwrap(t[1]), a));
         // The running total itself is in private storage; only select() output is shared.
@@ -270,19 +270,19 @@ contract OpportunityMarketV2Test is MarketTestBase {
         assertEq(t.length, 4);
         assertEq(t[1], 400 * U); // previous figures carried over
         assertEq(t[3], 0);
-        assertEq(m.rounds().length, 2);
-        assertEq(m.joinTimes().length, 3);
+        assertEq(_x().rounds().length, 2);
+        assertEq(_x().joinTimes().length, 3);
     }
 
     function test_Analytics_OnlySponsorAndFrozenNearClose() public {
         _three();
         vm.prank(a);
-        vm.expectRevert(Market.OnlySponsor.selector);
-        m.refreshAnalytics();
-        vm.warp(m.analyticsFreezeAt());
+        vm.expectRevert(MarketBase.OnlySponsor.selector);
+        _x().refreshAnalytics();
+        vm.warp(_x().analyticsFreezeAt());
         vm.prank(sponsor);
-        vm.expectRevert(Market.AnalyticsFrozen.selector);
-        m.refreshAnalytics();
+        vm.expectRevert(MarketBase.AnalyticsFrozen.selector);
+        _x().refreshAnalytics();
     }
 
     // -------------------------------------------------------------- results
@@ -292,7 +292,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
         _join(b, 1, 100 * U);
         _close();
         _publish();
-        assertEq(uint8(m.phase()), uint8(Market.Phase.Void));
+        assertEq(uint8(m.phase()), uint8(MarketBase.Phase.Void));
         _claim(a);
         assertEq(_balance(a), 100 * U);
         resetHCU();
@@ -300,7 +300,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
         m.withdrawPool();
         assertEq(_balance(sponsor), 1_000 * U);
         vm.prank(sponsor);
-        vm.expectRevert(Market.NothingToClaim.selector);
+        vm.expectRevert(MarketBase.NothingToClaim.selector);
         m.withdrawPool();
         assertEq(_balance(address(m)), 100 * U); // b's stake, still claimable
     }
@@ -312,13 +312,14 @@ contract OpportunityMarketV2Test is MarketTestBase {
         _ghost(c);
         _close();
         resetHCU();
-        m.requestResults();
-        (Plaintexts memory p, bytes memory proof) = decryptPublicWithSignatures(m.resultHandles());
+        _x().requestResults();
+        (Plaintexts memory p, bytes memory proof) = decryptPublicWithSignatures(_x().resultHandles());
         for (uint256 i; i < p.length(); ++i) {
-            assertEq(i == 0 || i > 3 ? p.uint32At(i) : p.uint64At(i), 0);
+            // participants, 3 totals, 3 backer counts, 5 sizes, the top three
+            assertEq((i > 0 && i < 4) || i == 12 ? p.uint64At(i) : p.uint32At(i), 0);
         }
-        m.publishResults(p.abiEncoded(), proof);
-        assertEq(uint8(m.phase()), uint8(Market.Phase.Void));
+        _x().publishResults(p.abiEncoded(), proof);
+        assertEq(uint8(m.phase()), uint8(MarketBase.Phase.Void));
         _claim(a);
         assertEq(_balance(a), 100 * U);
     }
@@ -326,17 +327,17 @@ contract OpportunityMarketV2Test is MarketTestBase {
     function test_Results_ForgedTotalsRejected() public {
         _three();
         _close();
-        m.requestResults();
-        (Plaintexts memory p, bytes memory proof) = decryptPublicWithSignatures(m.resultHandles());
+        _x().requestResults();
+        (Plaintexts memory p, bytes memory proof) = decryptPublicWithSignatures(_x().resultHandles());
         bytes memory forged = p.abiEncoded();
         forged[63] = bytes1(uint8(forged[63]) ^ 1);
         vm.expectRevert();
-        m.publishResults(forged, proof);
-        vm.expectRevert(Market.BadResults.selector);
-        m.publishResults(hex"00", proof);
-        m.publishResults(p.abiEncoded(), proof);
-        vm.expectRevert(Market.WrongPhase.selector);
-        m.publishResults(p.abiEncoded(), proof);
+        _x().publishResults(forged, proof);
+        vm.expectRevert(MarketBase.BadResults.selector);
+        _x().publishResults(hex"00", proof);
+        _x().publishResults(p.abiEncoded(), proof);
+        vm.expectRevert(MarketBase.WrongPhase.selector);
+        _x().publishResults(p.abiEncoded(), proof);
     }
 
     // -------------------------------------------------------------- rewards
@@ -359,7 +360,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
         uint16[] memory s = new uint16[](2);
         s[0] = 5_000;
         s[1] = 2_000;
-        Market.Config memory cfg = _config(3);
+        MarketBase.Config memory cfg = _config(3);
         cfg.rewardPool = 900 * U;
         cfg.rules = _rules(3_000, false, s); // 30% to everyone, 50/20 to the top two
         m = _create(cfg);
@@ -379,7 +380,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
     }
 
     function test_Rewards_EveryoneByStake() public {
-        Market.Config memory cfg = _config(3);
+        MarketBase.Config memory cfg = _config(3);
         cfg.rules = _rules(10_000, true, new uint16[](0));
         m = _create(cfg);
         _three();
@@ -394,7 +395,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
 
     /// A wallet that never really staked gets no share of "everyone".
     function test_Rewards_EqualShareSkipsEmptyBets() public {
-        Market.Config memory cfg = _config(3);
+        MarketBase.Config memory cfg = _config(3);
         cfg.rewardPool = 300 * U;
         cfg.rules = _rules(10_000, false, new uint16[](0));
         m = _create(cfg);
@@ -417,7 +418,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
         _claim(a);
         assertEq(_balance(a), 200 * U);
         vm.prank(sponsor);
-        vm.expectRevert(Market.WrongPhase.selector);
+        vm.expectRevert(MarketBase.WrongPhase.selector);
         m.withdrawPool();
     }
 
@@ -425,31 +426,31 @@ contract OpportunityMarketV2Test is MarketTestBase {
         uint16[] memory s = new uint16[](2);
         s[0] = 6_000;
         s[1] = 4_000;
-        Market.RewardRules memory r = _rules(0, false, s);
-        Market.Config memory cfg = _config(3);
+        MarketBase.RewardRules memory r = _rules(0, false, s);
+        MarketBase.Config memory cfg = _config(3);
         cfg.sealedRules = true;
         cfg.commitment = keccak256(abi.encode(r, SALT));
         delete cfg.rules;
         m = _create(cfg);
-        assertEq(m.rules().sliceBps.length, 0);
+        assertEq(_x().rules().sliceBps.length, 0);
         _three();
         _close();
         _publish();
 
         vm.prank(sponsor);
-        vm.expectRevert(Market.CommitmentMismatch.selector);
+        vm.expectRevert(MarketBase.CommitmentMismatch.selector);
         m.resolve(_one(1), _winnerOnly(), SALT);
 
         uint256[] memory w = new uint256[](2);
         w[0] = 0;
         w[1] = 1;
         vm.prank(sponsor);
-        vm.expectRevert(Market.CommitmentMismatch.selector);
+        vm.expectRevert(MarketBase.CommitmentMismatch.selector);
         m.resolve(w, r, bytes32(0));
         _resolve(w, r);
         _claim(c);
         assertEq(_balance(c), 600 * U + 600 * U);
-        assertEq(m.rules().sliceBps[0], 6_000);
+        assertEq(_x().rules().sliceBps[0], 6_000);
     }
 
     function test_Resolve_RejectsBadWinners() public {
@@ -457,12 +458,12 @@ contract OpportunityMarketV2Test is MarketTestBase {
         _close();
         _publish();
         vm.startPrank(sponsor);
-        vm.expectRevert(Market.BadWinners.selector);
+        vm.expectRevert(MarketBase.BadWinners.selector);
         m.resolve(new uint256[](0), _winnerOnly(), SALT);
-        vm.expectRevert(Market.BadWinners.selector);
+        vm.expectRevert(MarketBase.BadWinners.selector);
         m.resolve(_one(3), _winnerOnly(), SALT);
         vm.stopPrank();
-        vm.expectRevert(Market.OnlySponsor.selector);
+        vm.expectRevert(MarketBase.OnlySponsor.selector);
         m.resolve(_one(1), _winnerOnly(), SALT);
     }
 
@@ -470,14 +471,14 @@ contract OpportunityMarketV2Test is MarketTestBase {
         uint16[] memory s = new uint16[](2);
         s[0] = 5_000;
         s[1] = 5_000;
-        Market.Config memory cfg = _config(3);
+        MarketBase.Config memory cfg = _config(3);
         cfg.rules = _rules(0, false, s);
         m = _create(cfg);
         _three();
         _close();
         _publish();
         vm.prank(sponsor);
-        vm.expectRevert(Market.BadWinners.selector);
+        vm.expectRevert(MarketBase.BadWinners.selector);
         m.resolve(new uint256[](2), cfg.rules, SALT);
     }
 
@@ -486,11 +487,11 @@ contract OpportunityMarketV2Test is MarketTestBase {
         _three();
         _close();
         _publish();
-        vm.expectRevert(Market.TooEarly.selector);
+        vm.expectRevert(MarketBase.TooEarly.selector);
         m.settleByDefault();
         vm.warp(uint256(m.resolveBy()) + 1);
         vm.prank(sponsor);
-        vm.expectRevert(Market.WrongPhase.selector);
+        vm.expectRevert(MarketBase.WrongPhase.selector);
         m.resolve(_one(1), _winnerOnly(), SALT);
         m.settleByDefault();
         _claim(a);
@@ -505,13 +506,13 @@ contract OpportunityMarketV2Test is MarketTestBase {
     function test_Stake_ReclaimableRightAfterClose() public {
         _three();
         vm.prank(a);
-        vm.expectRevert(Market.WrongPhase.selector);
+        vm.expectRevert(MarketBase.WrongPhase.selector);
         m.claim();
         _close();
         _claim(a);
         assertEq(_balance(a), 100 * U);
         vm.prank(a);
-        vm.expectRevert(Market.NothingToClaim.selector);
+        vm.expectRevert(MarketBase.NothingToClaim.selector);
         m.claim();
 
         // V1 hole: reclaiming first must not lose or double the reward.
@@ -520,7 +521,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
         _claim(a);
         assertEq(_balance(a), 350 * U);
         vm.prank(a);
-        vm.expectRevert(Market.NothingToClaim.selector);
+        vm.expectRevert(MarketBase.NothingToClaim.selector);
         m.claim();
         _claim(b);
         _claim(c);
@@ -530,9 +531,9 @@ contract OpportunityMarketV2Test is MarketTestBase {
     function test_VoidAbandoned_WhenTotalsNeverDecrypt() public {
         _three();
         _close();
-        m.requestResults();
+        _x().requestResults();
         vm.warp(uint256(m.resolveBy()) + 30 days);
-        vm.expectRevert(Market.TooEarly.selector);
+        vm.expectRevert(MarketBase.TooEarly.selector);
         m.voidAbandoned();
         vm.warp(block.timestamp + 1);
         m.voidAbandoned();
@@ -544,12 +545,12 @@ contract OpportunityMarketV2Test is MarketTestBase {
         Market first = m;
         vm.prank(sponsor);
         first.cancel();
-        assertEq(uint8(first.phase()), uint8(Market.Phase.Void));
+        assertEq(uint8(first.phase()), uint8(MarketBase.Phase.Void));
 
         m = _create(_config(3));
         _join(a, 1, 100 * U);
         vm.prank(sponsor);
-        vm.expectRevert(Market.AlreadyBacked.selector);
+        vm.expectRevert(MarketBase.AlreadyBacked.selector);
         m.cancel();
     }
 
@@ -562,7 +563,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
         part = uint16(bound(part, 0, 9_999));
         uint16[] memory s = new uint16[](1);
         s[0] = 10_000 - part;
-        Market.Config memory cfg = _config(3);
+        MarketBase.Config memory cfg = _config(3);
         cfg.rewardPool = pool;
         cfg.rules = _rules(part, pool % 2 == 0, s);
         m = _create(cfg);
@@ -623,7 +624,7 @@ contract OpportunityMarketV2Test is MarketTestBase {
         for (uint256 i; i < 5; ++i) {
             s[i] = 1_600;
         }
-        Market.Config memory cfg = _config(12);
+        MarketBase.Config memory cfg = _config(12);
         cfg.rules = _rules(2_000, true, s);
         uint256 raw = uint256(cfg.rewardPool);
         usd.mint(sponsor, raw);
@@ -650,10 +651,10 @@ contract OpportunityMarketV2Test is MarketTestBase {
         _close();
         resetHCU();
         g = gasleft();
-        m.requestResults();
+        _x().requestResults();
         _log("requestResults", g - gasleft());
-        (Plaintexts memory p, bytes memory proof) = decryptPublicWithSignatures(m.resultHandles());
-        m.publishResults(p.abiEncoded(), proof);
+        (Plaintexts memory p, bytes memory proof) = decryptPublicWithSignatures(_x().resultHandles());
+        _x().publishResults(p.abiEncoded(), proof);
         uint256[] memory w = new uint256[](5);
         for (uint256 i; i < 5; ++i) {
             w[i] = i;

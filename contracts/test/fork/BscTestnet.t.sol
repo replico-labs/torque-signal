@@ -15,13 +15,12 @@ contract BscTestnetForkTest is MarketTestBase {
 
     function setUp() public override {
         fhevm.createSelectFork(getFhevmChain("testnet", "bnb_smart_chain_testnet"));
-        disableHCULimits(); // a forge test is one transaction; test_Limits_* checks each call against the caps
         cusd = IWrapped(CUSDC);
         usd = MockUSD(cusd.underlying());
         // cUSDC's supply was computed before the fork, so its plaintext has to be
         // stated: every unit is backed by USDC held in the wrapper.
         forkUnknown(ISupply(CUSDC).confidentialTotalSupply(), uint64(usd.balanceOf(CUSDC)));
-        factory = new Factory(address(new Market()), cusd);
+        factory = new Factory(address(new Market(address(new MarketAnalytics()))), cusd);
         m = _create(_config(4));
     }
 
@@ -32,16 +31,16 @@ contract BscTestnetForkTest is MarketTestBase {
         _joinNoMeter(who[1], 1, 300 * U);
         _joinNoMeter(who[2], 0, 600 * U);
         vm.prank(sponsor);
-        m.refreshAnalytics();
-        Market.Round memory seen = m.rounds()[0];
+        _x().refreshAnalytics();
+        MarketBase.Round memory seen = _x().rounds()[0];
         assertEq(decrypt(seen.participants, address(m), "sponsor"), 3);
         assertEq(decrypt(seen.totals[1], address(m), "sponsor"), 400 * U);
         _joinNoMeter(who[3], 3, 50 * U);
 
         _close();
-        m.requestResults();
-        (Plaintexts memory p, bytes memory proof) = decryptPublicWithSignatures(m.resultHandles());
-        m.publishResults(p.abiEncoded(), proof);
+        _x().requestResults();
+        (Plaintexts memory p, bytes memory proof) = decryptPublicWithSignatures(_x().resultHandles());
+        _x().publishResults(p.abiEncoded(), proof);
         assertEq(m.finalParticipants(), 4);
         _resolve(_one(1), _winnerOnly());
         for (uint256 i; i < 4; ++i) {

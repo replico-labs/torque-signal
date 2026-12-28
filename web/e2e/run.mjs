@@ -135,6 +135,9 @@ try {
   assert.equal(await sponsor.locator(".figures dd").first().innerText(), "6");
   await sponsor.getByText("Biggest move: Paper Lantern gained 13 points").waitFor();
   await sponsor.getByText("37 points more money").waitFor();
+  // Stakes of 400, 60, 50, 40, 250 and 120, with bands from 10, 20, 50, 100, 250 and 1,000.
+  const bands = (page) => page.locator(".sizes b").allInnerTexts();
+  assert.deepEqual(await bands(sponsor), ["0", "1", "2", "1", "2", "0"]);
   await sponsor.getByText("See the numbers").click();
   await sponsor.shot("sponsor-analytics");
   console.log("analytics moved to six");
@@ -145,6 +148,8 @@ try {
   await anyone.getByRole("button", { name: "Reveal the totals" }).click();
   await settle(anyone, anyone.getByText("Total staked, USDC"));
   assert.equal(await anyone.locator(".figures dd").nth(1).innerText(), "920");
+  assert.deepEqual(await bands(anyone), ["0", "1", "2", "1", "2", "0"]);
+  await anyone.getByText("The three largest backers hold 84% of the money").waitFor(); // 770 of 920
   console.log("totals published by a backer");
 
   // A backer takes the stake back first and the reward later.
@@ -199,6 +204,73 @@ try {
   await noSidewaysScroll(winner, "phone record");
   console.log("track record adds up");
 
+  // An invite-only forecast market with two teams of three.
+  await host.goto(`${SITE}/#/new`);
+  await host.fill("#title", "How likely is each launch date?");
+  await host.check("#forecasts");
+  for (const [i, o] of ["January", "February", "Later"].entries()) await host.fill(`#option-${i}`, o);
+  await host.fill("#crowd", "3");
+  await host.check("#invite-only");
+  await host.check("#grouped");
+  await host.fill("#group-0", "Engineering");
+  await host.fill("#group-list-0", accounts.slice(2, 5).join("\n"));
+  await host.fill("#group-1", "Marketing");
+  await host.fill("#group-list-1", accounts.slice(5, 8).join("\n"));
+  // This chain's clock was moved ahead, so the form's own dates are in its past.
+  const now = Number((await rpc("eth_getBlockByNumber", ["latest", false])).timestamp) * 1000;
+  const date = (days) => { const t = now + days * 86400000; return new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+  await host.fill("#closes", date(7));
+  await host.fill("#resolves", date(14));
+  await host.shot("create-forecast");
+  await host.getByRole("button", { name: "Open the market" }).click();
+  await settle(host, host.getByRole("heading", { name: "Run your market" }));
+  const forecastUrl = host.url();
+  const said = [[70, 30, 0], [50, 30, 20], [100, 0, 0], [10, 60, 30], [0, 80, 20], [20, 40, 40]];
+  await Promise.all(backers.map(async (page, i) => {
+    await page.goto(forecastUrl);
+    for (const k of [0, 1, 2]) await page.fill(`#spread-${k}`, String(said[i][k]));
+    await page.fill("#back-amount", "100");
+    if (i === 0) {
+      await page.fill("#spread-2", "5");
+      await page.getByRole("button", { name: "Place private forecast" }).click();
+      await page.getByText("Your percentages need to add up to 100.").waitFor();
+      await page.fill("#spread-2", "0");
+      await page.shot("forecast-phone");
+      await noSidewaysScroll(page, "phone forecast");
+    }
+    await page.getByRole("button", { name: "Place private forecast" }).click();
+    await page.getByText("Your forecast is in, with 100 USDC behind it").waitFor();
+  }));
+  console.log("six forecasts in");
+  await skip(8 * 86400);
+  await host.reload();
+  await host.getByRole("button", { name: "Reveal the totals" }).click();
+  await settle(host, host.getByText("Total staked, USDC"));
+  assert.equal(await host.locator(".figures dd").nth(1).innerText(), "600");
+  await host.getByRole("heading", { name: "January looks most likely, at 42%" }).waitFor();
+  await host.getByRole("button", { name: "Reveal results by group" }).click();
+  await settle(host, host.getByRole("heading", { name: "Engineering, 3 backers" }));
+  await host.getByRole("heading", { name: "Marketing, 3 backers" }).waitFor();
+  await host.selectOption("#winner-0", "0");
+  await host.getByRole("button", { name: "Confirm, this is final" }).click();
+  await settle(host, host.getByRole("heading", { name: "Where the reward went" }));
+  await host.shot("forecast-settled");
+  let paid = 0;
+  await Promise.all(backers.map(async (page) => {
+    await page.reload();
+    await page.getByRole("button", { name: "Show my forecast" }).click();
+    const line = await page.locator("tr", { has: page.getByRole("cell", { name: "Reward", exact: true }) }).innerText();
+    paid += Number(line.replaceAll(",", "").match(/([\d.]+) USDC/)[1]);
+    await page.getByRole("button", { name: /^Claim/ }).click();
+    await settle(page, page.getByText("You've been paid in full."));
+  }));
+  assert.ok(Math.abs(paid - 1000) < 0.05, `rewards shown add up to ${paid}`);
+  console.log("forecasts settled, and the rewards shown add up to the whole pool");
+  await winner.goto(`${SITE}/#/record`);
+  await winner.getByRole("button", { name: "Show my record" }).click();
+  await mine.first().waitFor();
+  console.log("record after the forecast:", (await mine.allInnerTexts()).join(" | "));
+
   await sponsor.goto(`${SITE}/#/`);
   await sponsor.getByText("Settled", { exact: true }).first().waitFor();
   await sponsor.shot("home");
@@ -206,7 +278,8 @@ try {
   await winner.getByText("Settled", { exact: true }).first().waitFor();
   await winner.shot("home-phone");
   await noSidewaysScroll(winner, "phone home");
-  assert.deepEqual(problems, []);
+  // The one mistake made on purpose above is logged too.
+  assert.deepEqual(problems.filter((p) => !p.includes("Your percentages need to add up to 100.")), []);
   console.log("PASS");
 } catch (e) {
   for (const [i, c] of browser.contexts().entries()) for (const p of c.pages()) await p.screenshot({ path: `${SHOTS}fail-${i}.png`, fullPage: true }).catch(() => {});

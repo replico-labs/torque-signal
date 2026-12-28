@@ -14,6 +14,8 @@ import {
     ERC7984ERC20Wrapper
 } from "@openzeppelin/confidential-contracts/token/ERC7984/extensions/ERC7984ERC20Wrapper.sol";
 import {OpportunityMarketV2 as Market} from "../src/OpportunityMarketV2.sol";
+import {MarketAnalytics} from "../src/MarketAnalytics.sol";
+import {MarketBase} from "../src/MarketBase.sol";
 import {OpportunityMarketV2Factory as Factory} from "../src/OpportunityMarketV2Factory.sol";
 import {IConfidentialToken} from "../src/IConfidentialToken.sol";
 
@@ -58,7 +60,12 @@ abstract contract MarketTestBase is TestFhevm {
     function _deploy(uint8 decimals_) internal {
         usd = new MockUSD(decimals_);
         cusd = IWrapped(address(new MockConfidentialUSD(usd)));
-        factory = new Factory(address(new Market()), cusd);
+        factory = new Factory(address(new Market(address(new MarketAnalytics()))), cusd);
+    }
+
+    /// The same market, through the half the calls are delegated to.
+    function _x() internal view returns (MarketAnalytics) {
+        return MarketAnalytics(address(m));
     }
 
     function _user(uint256 i) internal returns (address) {
@@ -68,18 +75,18 @@ abstract contract MarketTestBase is TestFhevm {
     function _rules(uint16 part, bool byStake, uint16[] memory slices)
         internal
         pure
-        returns (Market.RewardRules memory)
+        returns (MarketBase.RewardRules memory)
     {
-        return Market.RewardRules({participationBps: part, participationByStake: byStake, sliceBps: slices});
+        return MarketBase.RewardRules({participationBps: part, participationByStake: byStake, sliceBps: slices});
     }
 
-    function _winnerOnly() internal pure returns (Market.RewardRules memory) {
+    function _winnerOnly() internal pure returns (MarketBase.RewardRules memory) {
         uint16[] memory s = new uint16[](1);
         s[0] = 10_000;
         return _rules(0, false, s);
     }
 
-    function _config(uint256 n) internal view returns (Market.Config memory c) {
+    function _config(uint256 n) internal view returns (MarketBase.Config memory c) {
         c.metadata = "Which team breaks out next?";
         c.options = new string[](n);
         for (uint256 i; i < n; ++i) {
@@ -93,7 +100,7 @@ abstract contract MarketTestBase is TestFhevm {
         c.rules = _winnerOnly();
     }
 
-    function _create(Market.Config memory c) internal returns (Market) {
+    function _create(MarketBase.Config memory c) internal returns (Market) {
         uint256 raw = uint256(c.rewardPool) * cusd.rate();
         usd.mint(sponsor, raw);
         vm.startPrank(sponsor);
@@ -138,7 +145,7 @@ abstract contract MarketTestBase is TestFhevm {
     function _refresh() internal {
         resetHCU();
         vm.prank(sponsor);
-        m.refreshAnalytics();
+        _x().refreshAnalytics();
     }
 
     function _close() internal {
@@ -147,13 +154,13 @@ abstract contract MarketTestBase is TestFhevm {
 
     function _publish() internal {
         resetHCU();
-        m.requestResults();
-        if (m.phase() == Market.Phase.Void) return;
-        (Plaintexts memory p, bytes memory proof) = decryptPublicWithSignatures(m.resultHandles());
-        m.publishResults(p.abiEncoded(), proof);
+        _x().requestResults();
+        if (m.phase() == MarketBase.Phase.Void) return;
+        (Plaintexts memory p, bytes memory proof) = decryptPublicWithSignatures(_x().resultHandles());
+        _x().publishResults(p.abiEncoded(), proof);
     }
 
-    function _resolve(uint256[] memory w, Market.RewardRules memory r) internal {
+    function _resolve(uint256[] memory w, MarketBase.RewardRules memory r) internal {
         vm.prank(sponsor);
         m.resolve(w, r, SALT);
     }

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Status, useAction, useApp } from "./app-context";
 import { money, revealMany } from "./chain";
 import { Calibration, Line } from "./charts";
-import { loadHistory, rewardFrom, score, type Past } from "./market";
+import { loadHistory, rewardFrom, score, unitOf, type Past } from "./market";
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 const share = (v: readonly number[]) => { const s = v.reduce((a, b) => a + b, 0); return v.map((x) => (s ? x / s : 0)); };
@@ -87,7 +87,7 @@ function Mine({ past }: { past: Past[] }) {
     <Status action={action} />
   </>;
   const rows = past.map((m, i) => {
-    const stake = stakes[i].reduce((a, b) => a + b, 0n);
+    const stake = stakes[i].reduce((a, b) => a + b, 0n) / unitOf(m);
     const s = share(stakes[i].map(Number));
     return { m, stake, reward: rewardFrom(m, stakes[i]), onWinner: m.winners.length ? m.winners.reduce((a, k) => a + (s[k] ?? 0), 0) : null, score: m.winners.length === 1 ? score(m.options.map((_, k) => s[k] ?? 0), m.winners[0]) : null };
   }).filter((r) => r.stake > 0n);

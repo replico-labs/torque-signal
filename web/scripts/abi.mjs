@@ -1,7 +1,10 @@
 // Regenerates src/abi.ts from the compiled contracts (run forge build first).
 import { readFileSync, writeFileSync } from "node:fs";
-const abi = (n) => JSON.parse(readFileSync(new URL(`../../contracts/out/${n}.sol/${n}.json`, import.meta.url))).abi;
-const market = abi("OpportunityMarketV2");
+const abi = (n) => JSON.parse(readFileSync(new URL(`../../contracts/${process.env.OUT ?? "out"}/${n}.sol/${n}.json`, import.meta.url))).abi;
+// A market answers calls from both halves, so the site sees one ABI.
+const market = [...new Map([...abi("OpportunityMarketV2"), ...abi("MarketAnalytics")]
+  .filter((x) => x.type === "function" || x.type === "event" || x.type === "error")
+  .map((x) => [JSON.stringify([x.type, x.name, x.inputs]), x])).values()];
 // createMarket passes the market's own errors through, so the factory needs their names too.
 const factory = [...abi("OpportunityMarketV2Factory"), ...market.filter((x) => x.type === "error")];
 writeFileSync(

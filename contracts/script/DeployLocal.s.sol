@@ -4,6 +4,7 @@ pragma solidity ^0.8.27;
 import {Script, console} from "forge-std/Script.sol";
 import {MockUSD, MockConfidentialUSD} from "../test/Base.t.sol";
 import {OpportunityMarketV2} from "../src/OpportunityMarketV2.sol";
+import {MarketAnalytics} from "../src/MarketAnalytics.sol";
 import {OpportunityMarketV2Factory} from "../src/OpportunityMarketV2Factory.sol";
 import {IConfidentialToken} from "../src/IConfidentialToken.sol";
 
@@ -15,7 +16,7 @@ contract DeployLocal is Script {
         MockUSD usd = new MockUSD(6);
         MockConfidentialUSD cusd = new MockConfidentialUSD(usd);
         OpportunityMarketV2Factory f =
-            new OpportunityMarketV2Factory(address(new OpportunityMarketV2()), IConfidentialToken(address(cusd)));
+            new OpportunityMarketV2Factory(address(new OpportunityMarketV2(address(new MarketAnalytics()))), IConfidentialToken(address(cusd)));
         vm.stopBroadcast();
         console.log("FACTORY", address(f));
     }
