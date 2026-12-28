@@ -1,0 +1,7 @@
+forge-std/=lib/forge-std/src/
+@fhevm/solidity/=node_modules/@fhevm/solidity/
+@fhevm/forge/=node_modules/@fhevm/forge/src/
+@openzeppelin/contracts/=node_modules/@openzeppelin/contracts/
+@openzeppelin/contracts-upgradeable/=node_modules/@openzeppelin/contracts-upgradeable/
+@openzeppelin/confidential-contracts/=node_modules/@openzeppelin/confidential-contracts/
+encrypted-types/=node_modules/encrypted-types/
