@@ -115,6 +115,8 @@ contract OpportunityMarketV2Test is MarketTestBase {
         _back(a, 2, 20 * U);
         _join(b, 1, 50 * U);
         _join(c, 0, 50 * U);
+        assertEq(m.betTimes().length, 5);
+        assertEq(m.joinTimes().length, 3);
         _close();
         _publish();
         (uint32 n, uint64[] memory t, uint32[] memory k) = m.results();
@@ -142,6 +144,9 @@ contract OpportunityMarketV2Test is MarketTestBase {
         more[0] = b;
         vm.prank(sponsor);
         m.invite(more);
+        vm.prank(sponsor);
+        m.invite(more); // twice: counted once
+        assertEq(m.inviteCount(), 2);
         _back(b, 1, 100 * U);
         assertEq(m.walletCount(), 2);
     }

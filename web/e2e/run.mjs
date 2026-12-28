@@ -124,15 +124,17 @@ try {
   // One new backer is below the crowd of three: the sponsor must see no change.
   await sponsor.reload();
   await sponsor.getByRole("button", { name: "Update analytics" }).click();
-  await settle(sponsor, sponsor.locator(".tiles dd").first());
-  assert.equal(await sponsor.locator(".tiles dd").first().innerText(), "3");
+  await settle(sponsor, sponsor.locator(".figures dd").first());
+  assert.equal(await sponsor.locator(".figures dd").first().innerText(), "3");
   console.log("a lone new backer stays hidden from the sponsor");
   await Promise.all([4, 5].map(back));
   await skip(86400);
   await sponsor.reload();
   await sponsor.getByRole("button", { name: "Update analytics" }).click();
   await settle(sponsor, sponsor.getByRole("heading", { name: "How shares of the money moved" }));
-  assert.equal(await sponsor.locator(".tiles dd").first().innerText(), "6");
+  assert.equal(await sponsor.locator(".figures dd").first().innerText(), "6");
+  await sponsor.getByText("Biggest move: Paper Lantern gained 13 points").waitFor();
+  await sponsor.getByText("37 points more money").waitFor();
   await sponsor.getByText("See the numbers").click();
   await sponsor.shot("sponsor-analytics");
   console.log("analytics moved to six");
@@ -142,7 +144,7 @@ try {
   await anyone.reload();
   await anyone.getByRole("button", { name: "Reveal the totals" }).click();
   await settle(anyone, anyone.getByText("Total staked, USDC"));
-  assert.equal(await anyone.locator(".tiles dd").nth(1).innerText(), "920");
+  assert.equal(await anyone.locator(".figures dd").nth(1).innerText(), "920");
   console.log("totals published by a backer");
 
   // A backer takes the stake back first and the reward later.
@@ -170,6 +172,8 @@ try {
   }));
   await sponsor.reload();
   await sponsor.getByRole("heading", { name: "Where the reward went" }).waitFor();
+  await sponsor.getByRole("button", { name: "Decrypt my updates" }).click();
+  await settle(sponsor, sponsor.getByText(/^Biggest move: /));
   await sponsor.shot("settled");
   console.log("everyone paid");
 
@@ -183,6 +187,17 @@ try {
   await winner.locator(".balances dd", { hasText: /^900$/ }).waitFor();
   await winner.shot("wallet-phone");
   console.log("winner withdrew to public USDC");
+
+  // Track record: 650 of 920 was on the winner, and backer 1 had it all there.
+  await winner.goto(`${SITE}/#/record`);
+  await winner.getByRole("heading", { name: "The crowd was right in 1 of 1 market" }).waitFor();
+  await winner.getByRole("button", { name: "Show my record" }).click();
+  const mine = winner.locator(".mine .tiles dd");
+  await mine.first().waitFor();
+  assert.deepEqual(await mine.allInnerTexts(), ["1", "400", "525.64", "131.4%", "100"]);
+  await winner.shot("record-phone");
+  await noSidewaysScroll(winner, "phone record");
+  console.log("track record adds up");
 
   await sponsor.goto(`${SITE}/#/`);
   await sponsor.getByText("Settled", { exact: true }).first().waitFor();

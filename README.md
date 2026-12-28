@@ -10,8 +10,8 @@ Built on [Zama Protocol](https://www.zama.org) (FHEVM) for BNB Smart Chain testn
 
 | | Address |
 |---|---|
-| Factory | [`0xD99a289e69c7bDA370AB34eb4e681b6E7cC1469B`](https://testnet.bscscan.com/address/0xD99a289e69c7bDA370AB34eb4e681b6E7cC1469B) |
-| Market implementation | [`0x9A9532A688051ef7a50a073F82377394b9eca6B4`](https://testnet.bscscan.com/address/0x9A9532A688051ef7a50a073F82377394b9eca6B4) |
+| Factory | [`0xE989037a94e0724cB0d8e50aF9A24be0e860857F`](https://testnet.bscscan.com/address/0xE989037a94e0724cB0d8e50aF9A24be0e860857F) |
+| Market implementation | [`0xd74a2014c53aAF947eDd2c5Dd9C522ef656ce33E`](https://testnet.bscscan.com/address/0xd74a2014c53aAF947eDd2c5Dd9C522ef656ce33E) |
 | cUSDC (Zama's cUSDCMock) | [`0xbD875FBC6048461f703691793049Da082CeF9e78`](https://testnet.bscscan.com/address/0xbD875FBC6048461f703691793049Da082CeF9e78) |
 
 ## Why it has to be private
@@ -47,6 +47,24 @@ The access rules are enforced by Zama's on-chain access control list, not by thi
 
 **No one can get stuck.** Stakes can be taken back as soon as backing closes. If the sponsor misses the deadline, anyone can release the reward to all backers. If decryption never happens, the market can be called off 30 days later. There is no owner, admin key or upgrade path.
 
+## Analytics
+
+All worked out in the browser from per-option totals and backer counts. Nothing here comes from an individual bet, except a person's own record, which only they can decrypt.
+
+| | Shown as | Who sees it |
+|---|---|---|
+| Share of money and share of backers, per option | paired bars and a one-line finding | the sponsor in batches while open; everyone after close |
+| Where money and people disagree | two dots per option, widest gap first | same |
+| Total staked, average per backer, average stake per option | figures and a table | same |
+| Lead over second place, options in real contention, options per backer | figures | same |
+| How each option's share moved, and the biggest move | a line per option | the sponsor only |
+| Wallets joined, bets placed, turnout for invite-only markets | figures, a running line and bets per hour or day | everyone, at any time |
+| Winners, their share of the money, and where the reward went | a table with the average paid per backer | everyone, once settled |
+| The crowd's track record: how often it was right, accuracy score, calibration | the Record page | everyone |
+| Your stake, reward, return and accuracy, per market and overall | the market page and the Record page | only you |
+
+Left out on purpose: the largest stake, the median, and how concentrated the money is, because each says something about one person. Stake sizes don't appear on-chain at all, so there's no histogram of them. Results by team or role aren't built; opening one invite-only market per group does the same job today.
+
 ## Known limits
 
 - **Single-backer options.** If one person backs an option, its total is their stake. Their name isn't shown, only the amount. The website converts money to cUSDC in rounded thousands, because conversions are public and an exact match would give them away.
@@ -73,7 +91,7 @@ cd ../web && npm install && npm run e2e
 
 The second command replays a full market on a fork of BNB testnet, against the real cUSDCMock and Zama addresses. The third starts a local chain with Zama's cleartext test stack and plays a sponsor and six backers through the website in a real browser. In both, the encryption is simulated by Zama's test tools. `SERVE=1 npm run e2e` leaves the local site running instead.
 
-`web/e2e/live.mjs` plays a short market through the website on the real testnet, with real encryption.
+`web/e2e/live.mjs` plays four short markets through the website on the real testnet, with real encryption: invites, sealed splits, two winners, backers adding options, both analytics rounds, a market called off, one with too few people, and one whose sponsor misses the deadline.
 
 ## Deploy
 

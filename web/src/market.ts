@@ -17,7 +17,7 @@ export interface Market {
 }
 
 export interface Detail extends Market {
-  joinTimes: readonly number[]; rounds: readonly Round[]; resultsRequested: boolean; resultHandles: readonly Hex[];
+  joinTimes: readonly number[]; betTimes: readonly number[]; inviteCount: number; rounds: readonly Round[]; resultsRequested: boolean; resultHandles: readonly Hex[];
   results: { participants: number; totals: readonly bigint[]; backers: readonly number[] } | null;
   winners: readonly number[]; settledByDefault: boolean; poolWithdrawn: boolean;
   winnerPool: readonly bigint[]; equalShare: bigint; byStakePool: bigint;
@@ -69,9 +69,9 @@ export async function loadMarket(address: Address): Promise<Market> {
 export async function loadDetail(address: Address, token: Address, account?: Address): Promise<Detail> {
   const read = reader(address);
   const base = await loadMarket(address);
-  const [joinTimes, rounds, resultsRequested, resultHandles, results, winners, settledByDefault, poolWithdrawn, equalShare, byStakePool, winnerPool, me] =
+  const [joinTimes, betTimes, inviteCount, rounds, resultsRequested, resultHandles, results, winners, settledByDefault, poolWithdrawn, equalShare, byStakePool, winnerPool, me] =
     await Promise.all([
-      read<number[]>("joinTimes"), read<Round[]>("rounds"), read<boolean>("resultsRequested"), read<Hex[]>("resultHandles"),
+      read<number[]>("joinTimes"), read<number[]>("betTimes"), read<bigint>("inviteCount"), read<Round[]>("rounds"), read<boolean>("resultsRequested"), read<Hex[]>("resultHandles"),
       read<[number, bigint[], number[]]>("results"), read<bigint[]>("winners"), read<boolean>("settledByDefault"),
       read<boolean>("poolWithdrawn"), read<bigint>("equalShare"), read<bigint>("byStakePool"),
       Promise.all(base.options.map((_, k) => read<bigint>("winnerPool", [BigInt(k)]))),
@@ -84,7 +84,7 @@ export async function loadDetail(address: Address, token: Address, account?: Add
         : null,
     ]);
   return {
-    ...base, joinTimes, rounds, resultsRequested, resultHandles,
+    ...base, joinTimes, betTimes, inviteCount: Number(inviteCount), rounds, resultsRequested, resultHandles,
     results: results[0] > 0 ? { participants: results[0], totals: results[1], backers: results[2] } : null,
     winners: winners.map(Number), settledByDefault, poolWithdrawn, equalShare, byStakePool, winnerPool,
     me: me && {
@@ -99,15 +99,44 @@ export async function listMarkets(limit = 30): Promise<Market[]> {
   return Promise.all(page.map(loadMarket));
 }
 
+/** A settled market, with what's needed to judge it. */
+export interface Past {
+  address: Address; title: string; options: readonly string[]; closesAt: number; pool: bigint;
+  totals: readonly bigint[]; backers: readonly number[]; winners: readonly number[];
+  winnerPool: readonly bigint[]; equalShare: bigint; byStakePool: bigint; mine: readonly Hex[] | null;
+}
+
+/** Settled markets, oldest first. */
+export async function loadHistory(account?: Address): Promise<Past[]> {
+  const settled = (await listMarkets(100)).filter((m) => m.phase === "Settled");
+  const past = await Promise.all(settled.map(async (m): Promise<Past> => {
+    const read = reader(m.address);
+    const [results, winners, equalShare, byStakePool, winnerPool, joined] = await Promise.all([
+      read<[number, bigint[], number[]]>("results"), read<bigint[]>("winners"), read<bigint>("equalShare"), read<bigint>("byStakePool"),
+      Promise.all(m.options.map((_, k) => read<bigint>("winnerPool", [BigInt(k)]))),
+      account ? read<boolean>("hasCalledBack", [account]) : false,
+    ]);
+    const mine = joined ? (await read<[Hex[], Hex]>("positionOf", [account]))[0] : null;
+    return { address: m.address, title: m.title, options: m.options, closesAt: m.closesAt, pool: m.pool, totals: results[1], backers: results[2], winners: winners.map(Number), winnerPool, equalShare, byStakePool, mine };
+  }));
+  return past.sort((a, b) => a.closesAt - b.closesAt);
+}
+
+/** Brier score turned round: 100 is all on the winner, 0 all on one wrong option. */
+export const score = (shares: readonly number[], winner: number) =>
+  100 * (1 - shares.reduce((a, s, k) => a + (s - (k === winner ? 1 : 0)) ** 2, 0) / 2);
+
+export const rewardOf = (m: Detail, stakes: readonly bigint[]) =>
+  m.phase === "Settled" && m.results ? rewardFrom({ ...m, totals: m.results.totals }, stakes) : 0n;
+
 /** What the contract pays this position, from the public settlement figures. */
-export function rewardOf(m: Detail, stakes: readonly bigint[]): bigint {
-  if (m.phase !== "Settled" || !m.results) return 0n;
+export function rewardFrom(m: Pick<Past, "totals" | "winners" | "winnerPool" | "equalShare" | "byStakePool">, stakes: readonly bigint[]): bigint {
   const rate = (pool: bigint, total: bigint) => (total === 0n ? 0n : (pool << 64n) / total);
   const mine = stakes.reduce((a, b) => a + b, 0n);
   if (mine === 0n) return 0n;
-  const all = m.results.totals.reduce((a, b) => a + b, 0n);
+  const all = m.totals.reduce((a, b) => a + b, 0n);
   let sum = mine * rate(m.byStakePool, all) + (m.equalShare << 64n);
-  for (const k of m.winners) sum += (stakes[k] ?? 0n) * rate(m.winnerPool[k], m.results.totals[k]);
+  for (const k of m.winners) sum += (stakes[k] ?? 0n) * rate(m.winnerPool[k], m.totals[k]);
   return sum >> 64n;
 }
 

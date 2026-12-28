@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { isAddress, toHex, type Address, type Hex } from "viem";
 import { Field, Status, until, useAction, useApp, when, type Action } from "./app-context";
-import { client, cTokenAbi, isOurMarket, money, reveal, send, short, units } from "./chain";
+import { client, cTokenAbi, isOurMarket, money, reveal, send, short, units, type Session } from "./chain";
 import { marketAbi } from "./abi";
 import { EXPLORER } from "./config";
 import { describeRules, findKey, loadDetail, parseKey, rewardOf, saveKey, type Detail, type RulesKey } from "./market";
-import { Belief, Drift, headline, Joined, type Figures } from "./charts";
+import { Activity, Belief, Drift, headline, Joined, type Figures } from "./charts";
 import { privateBalance, shield, mintTest } from "./Funds";
 
 interface Props { m: Detail; action: Action; reload: () => Promise<void> }
@@ -46,9 +46,8 @@ export function MarketPage({ address }: { address: Address }) {
       <Timeline m={m} />
       <div className="columns">
         <div className="story">
-          {m.results ? <Results m={m} /> : sponsor && m.phase !== "Void" ? <Analytics m={m} reload={reload} /> : <Hidden m={m} />}
-          <h3>Wallets that have joined</h3>
-          <Joined times={m.joinTimes} from={m.openedAt} to={Math.min(m.closesAt, Math.max(m.now, m.openedAt + 60))} />
+          {m.results ? <><Results m={m} />{sponsor && m.rounds.length > 0 && <History m={m} />}</> : sponsor && m.phase !== "Void" ? <Analytics m={m} reload={reload} /> : <Hidden m={m} />}
+          <TakingPart m={m} />
           <p className="hint">Public: when someone joins, and from which wallet. Never public: what they chose or how much they staked.</p>
         </div>
         <aside>
@@ -81,6 +80,24 @@ function Terms({ m }: { m: Detail }) {
   );
 }
 
+function TakingPart({ m }: { m: Detail }) {
+  const to = Math.min(m.closesAt, Math.max(m.now, m.openedAt + 60));
+  const joined = m.joinTimes.length;
+  return (
+    <>
+      <h3>Taking part</h3>
+      <dl className="tiles">
+        <div><dt>Wallets joined</dt><dd>{joined}</dd></div>
+        <div><dt>Bets placed</dt><dd>{m.betTimes.length}</dd></div>
+        {m.inviteOnly && m.inviteCount > 0 && <div><dt>Turnout, of {m.inviteCount} invited</dt><dd>{Math.round((joined / m.inviteCount) * 100)}%</dd></div>}
+      </dl>
+      <h4>Wallets that have joined</h4>
+      <Joined times={m.joinTimes} from={m.openedAt} to={to} />
+      <Activity times={m.betTimes} from={m.openedAt} to={to} />
+    </>
+  );
+}
+
 const Hidden = ({ m }: { m: Detail }) => (
   <section>
     <h2>{m.phase === "Void" ? "Nothing was revealed" : m.phase === "Open" ? "Totals stay sealed until backing closes" : "The totals are being counted"}</h2>
@@ -94,7 +111,8 @@ function Results({ m }: { m: Detail }) {
   const total = Number(f.totals.reduce((a, b) => a + b, 0n));
   const won = m.winners.reduce((a, k) => a + Number(f.totals[k]), 0);
   const equal = m.equalShare * BigInt(f.participants);
-  const parts = [...m.winners.map((k) => ({ name: `Backers of ${m.options[k]}`, v: m.winnerPool[k] })), { name: "Everyone, in equal shares", v: equal }, { name: "Everyone, by stake", v: m.byStakePool }]
+  const people = BigInt(f.participants);
+  const parts = [...m.winners.map((k) => ({ name: `Backers of ${m.options[k]}`, v: m.winnerPool[k], n: BigInt(f.backers[k]) })), { name: "Everyone, in equal shares", v: equal, n: people }, { name: "Everyone, by stake", v: m.byStakePool, n: people }]
     .filter((p) => p.v > 0n).sort((a, b) => (b.v > a.v ? 1 : -1));
   return (
     <section>
@@ -103,28 +121,55 @@ function Results({ m }: { m: Detail }) {
       {m.phase === "Settled" && <>
         <h3>Where the reward went</h3>
         {m.winners.length > 0 && <p>{m.winners.map((k) => m.options[k]).join(", ")} {m.winners.length > 1 ? "were" : "was"} named, holding {total ? Math.round((won / total) * 100) : 0}% of the money staked.</p>}
-        <div className="scroll"><table><tbody>{parts.map((p) => <tr key={p.name}><td>{p.name}</td><td>{money(p.v)} USDC</td></tr>)}</tbody></table></div>
+        <div className="scroll"><table>
+          <thead><tr><th>Paid to</th><th>USDC</th><th>Backers</th><th>Average each</th></tr></thead>
+          <tbody>
+            {parts.map((p) => <tr key={p.name}><td>{p.name}</td><td>{money(p.v)}</td><td>{String(p.n)}</td><td>{p.n ? money(p.v / p.n) : "–"}</td></tr>)}
+            <tr><td>Whole reward</td><td>{money(m.pool)}</td><td>{f.participants}</td><td>{money(m.pool / people)}</td></tr>
+          </tbody>
+        </table></div>
       </>}
     </section>
+  );
+}
+
+type Seen = { at: number; figures: Figures }[];
+
+/** Every analytics round so far, decrypted for the sponsor. */
+async function readRounds(s: Session, d: Detail): Promise<Seen> {
+  const values = await reveal(s, d.address, d.rounds.flatMap((r) => [r.participants, ...r.totals, ...r.backers]));
+  let at = 0;
+  return d.rounds.map((r) => {
+    const n = r.totals.length;
+    const participants = Number(values[at++]);
+    const totals = values.slice(at, (at += n));
+    const backers = values.slice(at, (at += n)).map(Number);
+    return { at: r.at, figures: { participants, totals, backers } };
+  });
+}
+
+/** After the count, the sponsor can still see how opinion got there. */
+function History({ m }: { m: Detail }) {
+  const { session } = useApp();
+  const action = useAction();
+  const [seen, setSeen] = useState<Seen | null>(null);
+  if (seen) return <Drift options={m.options} rounds={[...seen, { at: m.closesAt, figures: m.results! }]} />;
+  return (
+    <>
+      <h3>How shares of the money moved</h3>
+      <p className="hint">Only you can read the updates from before backing closed.</p>
+      <button className="quiet" disabled={action.busy} onClick={() => action.run(async (step) => { step("Sign in your wallet to decrypt…"); setSeen(await readRounds(session!, m)); })}>Decrypt my updates</button>
+      <Status action={action} />
+    </>
   );
 }
 
 function Analytics({ m, reload }: Omit<Props, "action">) {
   const { session } = useApp();
   const action = useAction();
-  const [seen, setSeen] = useState<{ at: number; figures: Figures }[] | null>(null);
+  const [seen, setSeen] = useState<Seen | null>(null);
   const frozen = m.phase !== "Open" || m.now >= m.freezeAt;
-  const read = async (d: Detail) => {
-    const n = d.rounds.map((r) => r.totals.length);
-    const values = await reveal(session!, d.address, d.rounds.flatMap((r) => [r.participants, ...r.totals, ...r.backers]));
-    let at = 0;
-    setSeen(d.rounds.map((r, i) => {
-      const participants = Number(values[at++]);
-      const totals = values.slice(at, (at += n[i]));
-      const backers = values.slice(at, (at += n[i])).map(Number);
-      return { at: r.at, figures: { participants, totals, backers } };
-    }));
-  };
+  const read = async (d: Detail) => setSeen(await readRounds(session!, d));
   const latest = seen?.at(-1);
   const pad = (f: Figures): Figures => ({ ...f, totals: m.options.map((_, i) => f.totals[i] ?? 0n), backers: m.options.map((_, i) => f.backers[i] ?? 0) });
   return (

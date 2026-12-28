@@ -138,6 +138,9 @@ contract OpportunityMarketV2 {
     address[] public wallets;
     mapping(address => bool) public hasCalledBack;
     uint40[] internal _joinedAt;
+    uint40[] internal _betAt;
+    /// @notice Wallets invited so far, for turnout in invite-only markets.
+    uint256 public inviteCount;
 
     // Encrypted, per option.
     mapping(uint256 => euint64) internal _total;
@@ -326,6 +329,7 @@ contract OpportunityMarketV2 {
             wallets.push(msg.sender);
             _joinedAt.push(uint40(block.timestamp));
         }
+        _betAt.push(uint40(block.timestamp));
 
         euint8 option = FHE.fromExternal(optionInput, proof);
         euint64 amount = FHE.fromExternal(amountInput, proof);
@@ -679,6 +683,11 @@ contract OpportunityMarketV2 {
         return _joinedAt;
     }
 
+    /// @notice When each bet was placed. Public anyway, from the Backed events.
+    function betTimes() external view returns (uint40[] memory) {
+        return _betAt;
+    }
+
     /// @notice Handles to pass to publicDecrypt, in publishResults order.
     function resultHandles() external view returns (bytes32[] memory) {
         return _resultHandles;
@@ -706,7 +715,9 @@ contract OpportunityMarketV2 {
 
     function _invite(address[] calldata accounts) internal {
         for (uint256 i; i < accounts.length; ++i) {
+            if (invited[accounts[i]]) continue;
             invited[accounts[i]] = true;
+            ++inviteCount;
             emit Invited(accounts[i]);
         }
     }

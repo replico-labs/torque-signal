@@ -17,6 +17,8 @@ export function headline(options: readonly string[], f: Figures): string {
   if (!m[top]) return "No figures to show yet";
   const people = f.backers.indexOf(Math.max(...f.backers));
   const share = pct(shares(m)[top]);
+  const level = options.filter((_, i) => m[i] === m[top]);
+  if (level.length > 1) return `${level.slice(0, -1).join(", ")} and ${level.at(-1)} are level on ${share} of the money`;
   return f.backers[people] > f.backers[top]
     ? `${options[top]} has ${share} of the money, but ${options[people]} has the most backers`
     : `${options[top]} leads with ${share} of the money and the most backers`;
@@ -33,12 +35,13 @@ export function Belief({ options, figures, winners = [] }: { options: readonly s
   const spread = m.reduce((h, x) => h + x * x, 0);
   return (
     <>
-      <dl className="tiles">
+      <dl className="tiles figures">
         <div><dt>Backers</dt><dd>{figures.participants}</dd></div>
         <div><dt>Total staked, USDC</dt><dd>{money(total)}</dd></div>
         <div><dt>Average per backer, USDC</dt><dd>{money(figures.participants ? total / BigInt(figures.participants) : 0n)}</dd></div>
         <div><dt>Lead over second place</dt><dd>{((ranked[0] - (ranked[1] ?? 0)) * 100).toFixed(0)} points</dd></div>
         <div title="1 means everyone agrees; the number of options means an even split"><dt>Options in real contention</dt><dd>{spread ? (1 / spread).toFixed(1) : "0"}</dd></div>
+        <div title="1 means nobody split their stake between options"><dt>Options per backer</dt><dd>{figures.participants ? (figures.backers.reduce((a, b) => a + b, 0) / figures.participants).toFixed(1) : "0"}</dd></div>
       </dl>
       <p className="legend"><span className="key money" /> Share of money <span className="key people" /> Share of backers</p>
       <div className="belief">
@@ -50,6 +53,7 @@ export function Belief({ options, figures, winners = [] }: { options: readonly s
           </div>
         ))}
       </div>
+      <Gap options={options} money={m} people={p} />
       <details>
         <summary>See the numbers</summary>
         <div className="scroll"><table>
@@ -63,6 +67,31 @@ export function Belief({ options, figures, winners = [] }: { options: readonly s
           </tbody>
         </table></div>
       </details>
+    </>
+  );
+}
+
+/** Two dots per option, widest disagreement first. */
+function Gap({ options, money: m, people: p }: { options: readonly string[]; money: number[]; people: number[] }) {
+  const gap = m.map((x, i) => x - p[i]);
+  const order = options.map((_, i) => i).sort((a, b) => Math.abs(gap[b]) - Math.abs(gap[a]));
+  const at = (v: number) => `${(v / Math.max(...m, ...p, 0.01)) * 100}%`;
+  const points = (i: number) => Math.round(Math.abs(gap[i]) * 100);
+  return (
+    <>
+      <h3>Where money and people disagree</h3>
+      <div className="gaps">
+        {order.map((i) => (
+          <div key={i} title={`${options[i]}: ${pct(m[i])} of the money, ${pct(p[i])} of backers`}>
+            <span className="name">{options[i]}</span>
+            <span className="track">
+              <i className="between" style={{ left: at(Math.min(m[i], p[i])), right: `calc(100% - ${at(Math.max(m[i], p[i]))})` }} />
+              <i className="people" style={{ left: at(p[i]) }} /><i className="money" style={{ left: at(m[i]) }} />
+            </span>
+            <span className="says">{points(i) === 0 ? "in step" : `${points(i)} points more ${gap[i] > 0 ? "money" : "people"}`}</span>
+          </div>
+        ))}
+      </div>
     </>
   );
 }
@@ -81,7 +110,7 @@ function useWidth() {
 interface Point { t: number; v: number }
 
 /** A line over time with a crosshair; `step` for counts that jump. */
-function Line({ points, from, to, max, step, height, format, label }: {
+export function Line({ points, from, to, max, step, height, format, label }: {
   points: Point[]; from: number; to: number; max: number; step?: boolean; height: number; format: (v: number) => string; label: string;
 }) {
   const [ref, w] = useWidth();
@@ -115,9 +144,68 @@ function Line({ points, from, to, max, step, height, format, label }: {
   );
 }
 
+const span = (s: number) => (s >= 86400 ? "day" : s >= 3600 ? "hour" : "10 minutes");
+
+/** Bets in equal slices of time. */
+export function Activity({ times, from, to }: { times: readonly number[]; from: number; to: number }) {
+  const [ref, w] = useWidth();
+  const size = to - from <= 3 * 3600 ? 600 : to - from <= 3 * 86400 ? 3600 : 86400 * Math.ceil((to - from) / 86400 / 60);
+  const start = Math.floor(from / size) * size;
+  const bins = Array.from({ length: Math.floor((to - start) / size) + 1 }, (_, i) => times.filter((t) => Math.floor((t - start) / size) === i).length);
+  const max = Math.max(1, ...bins);
+  const height = 130, l = 38, r = 14, t = 10, b = 24;
+  const step = (w - l - r) / bins.length;
+  const y = (v: number) => height - b - (v / max) * (height - t - b);
+  const label = size > 86400 ? `${size / 86400} days` : span(size);
+  return (
+    <>
+      <h4>Bets per {label}</h4>
+      <div ref={ref}>
+        <svg width={w} height={height} role="img" aria-label={`Bets per ${label}. ${times.length} in all, at most ${max} in one.`}>
+          {[0, max].map((v) => <g key={v}><line className="grid" x1={l} x2={w - r} y1={y(v)} y2={y(v)} /><text x={l - 6} y={y(v) + 4} textAnchor="end">{v}</text></g>)}
+          {bins.map((n, i) => n > 0 && <rect key={i} className="column" x={l + i * step + 1} width={Math.max(1, Math.min(40, step - 2))} y={y(n)} height={y(0) - y(n)} rx={Math.min(3, step / 4)}><title>{`${n} from ${when(start + i * size)}`}</title></rect>)}
+          <text x={l} y={height - 6}>{when(start)}</text>
+          {w > 300 && <text x={w - r} y={height - 6} textAnchor="end">{when(to)}</text>}
+        </svg>
+      </div>
+    </>
+  );
+}
+
+/** How often options with a given share of the money went on to win. */
+export function Calibration({ points }: { points: { share: number; won: boolean }[] }) {
+  const [ref, full] = useWidth();
+  const w = Math.min(full, 420), h = w * 0.8, l = 46, r = 14, t = 12, b = 42;
+  const x = (v: number) => l + v * (w - l - r), y = (v: number) => h - b - v * (h - t - b);
+  const groups = [0, 1, 2, 3, 4].map((g) => points.filter((p) => Math.min(4, Math.floor(p.share * 5)) === g)).filter((g) => g.length)
+    .map((g) => ({ n: g.length, share: g.reduce((a, p) => a + p.share, 0) / g.length, won: g.filter((p) => p.won).length / g.length }));
+  return (
+    <div ref={ref}>
+      <svg width={w} height={h} role="img" aria-label={groups.map((g) => `Options near ${pct(g.share)} won ${pct(g.won)} of the time`).join(". ")}>
+        {[0, 0.5, 1].map((v) => <g key={v}><line className="grid" x1={l} x2={w - r} y1={y(v)} y2={y(v)} /><text x={l - 6} y={y(v) + 4} textAnchor="end">{pct(v)}</text><text x={x(v)} y={h - b + 18} textAnchor={v === 1 ? "end" : "middle"}>{pct(v)}</text></g>)}
+        <line className="ideal" x1={x(0)} y1={y(0)} x2={x(1)} y2={y(1)} />
+        {groups.map((g) => <circle key={g.share} className="dot" cx={x(g.share)} cy={y(g.won)} r={Math.min(16, 4 + Math.sqrt(g.n) * 2)}><title>{`${g.n} options averaging ${pct(g.share)} of the money: ${pct(g.won)} won`}</title></circle>)}
+        <text x={(l + w - r) / 2} y={h - 4} textAnchor="middle">Share of the money</text>
+      </svg>
+      <p className="hint">Height is how often those options won; bigger dots hold more options. Dots on the dashed line mean the crowd's odds can be trusted. {points.length} options so far{points.length < 50 ? ", too few to judge yet" : ""}.</p>
+    </div>
+  );
+}
+
 export function Joined({ times, from, to }: { times: readonly number[]; from: number; to: number }) {
   const points = [{ t: from, v: 0 }, ...times.map((t, i) => ({ t, v: i + 1 }))];
   return <Line points={points} from={from} to={to} max={Math.max(4, times.length)} step height={170} format={(v) => String(v)} label="Wallets that have joined, over time" />;
+}
+
+function biggestMove(options: readonly string[], at: number[], all: number[][]): string {
+  let best = { by: 0, i: 0, k: 1 };
+  for (let k = 1; k < all.length; k++) options.forEach((_, i) => {
+    const by = (all[k][i] ?? 0) - (all[k - 1][i] ?? 0);
+    if (Math.abs(by) > Math.abs(best.by)) best = { by, i, k };
+  });
+  if (Math.abs(best.by) < 0.005) return "No option moved by as much as a point.";
+  const n = Math.round(Math.abs(best.by) * 100);
+  return `Biggest move: ${options[best.i]} ${best.by > 0 ? "gained" : "lost"} ${n} ${n === 1 ? "point" : "points"} between ${when(at[best.k - 1])} and ${when(at[best.k])}.`;
 }
 
 /** One small panel per option: how its share of the money moved. */
@@ -131,6 +219,7 @@ export function Drift({ options, rounds }: { options: readonly string[]; rounds:
   return (
     <>
       <h3>How shares of the money moved</h3>
+      <p>{biggestMove(options, steps.map((r) => r.at), all)}</p>
       <div className="panels">
         {options.map((o, i) => (
           <div key={i}>

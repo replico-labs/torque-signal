@@ -112,10 +112,14 @@ export const money = (v: bigint, digits = 2) =>
 export const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 export const ZERO_HANDLE = ("0x" + "0".repeat(64)) as Hex;
 
-/** Decrypts values only this wallet may read; asks for one signature per market. */
-export async function reveal(s: Session, contract: Address, handles: readonly Hex[]): Promise<bigint[]> {
-  const real = [...new Set(handles.filter((h) => h !== ZERO_HANDLE))];
-  const read = () => s.sdk.decryption.decryptValues(real.map((encryptedValue) => ({ encryptedValue, contractAddress: contract })));
+/** Decrypts values only this wallet may read, from one market. */
+export const reveal = (s: Session, contract: Address, handles: readonly Hex[]) =>
+  revealMany(s, handles.map((handle) => ({ contract, handle })));
+
+/** The same across several markets. */
+export async function revealMany(s: Session, items: readonly { contract: Address; handle: Hex }[]): Promise<bigint[]> {
+  const real = [...new Map(items.filter((x) => x.handle !== ZERO_HANDLE).map((x) => [x.handle, x])).values()];
+  const read = () => s.sdk.decryption.decryptValues(real.map((x) => ({ encryptedValue: x.handle, contractAddress: x.contract })));
   let out: Awaited<ReturnType<typeof read>> = {};
   if (real.length) {
     // A value computed moments ago, or a clock slightly ahead of the chain, is
@@ -130,7 +134,7 @@ export async function reveal(s: Session, contract: Address, handles: readonly He
       }
     }
   }
-  return handles.map((h) => BigInt((out as Record<string, bigint>)[h] ?? 0n));
+  return items.map((x) => BigInt((out as Record<string, bigint>)[x.handle] ?? 0n));
 }
 
 /** Only markets made by our factory: any other contract could lie about its state. */

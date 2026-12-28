@@ -9,6 +9,7 @@ import { listMarkets, type Market } from "./market";
 import { MarketPage } from "./MarketPage";
 import { Create } from "./Create";
 import { Funds } from "./Funds";
+import { Record } from "./Record";
 
 const route = () => location.hash.replace(/^#\/?/, "").split("/");
 
@@ -64,6 +65,7 @@ export function App() {
         <nav>
           <a href="#/" aria-current={page === "" ? "page" : undefined}>Markets</a>
           <a href="#/new" aria-current={page === "new" ? "page" : undefined}>Open a market</a>
+          <a href="#/record" aria-current={page === "record" ? "page" : undefined}>Record</a>
           <a href="#/wallet" aria-current={page === "wallet" ? "page" : undefined}>Wallet</a>
         </nav>
         {session ? <a className="account" href="#/wallet">{short(session.account)}</a>
@@ -73,7 +75,7 @@ export function App() {
       <main>
         {failed ? <p className="band empty">{failed}</p> : !state ? <p className="band empty">Loading…</p> : (
           <AppContext.Provider value={state}>
-            {page === "new" ? <Create /> : page === "wallet" ? <Funds /> :
+            {page === "new" ? <Create /> : page === "wallet" ? <Funds /> : page === "record" ? <Record /> :
               page === "m" && isAddress(arg ?? "") ? <MarketPage key={arg} address={arg as Address} /> : <Home />}
           </AppContext.Provider>
         )}
