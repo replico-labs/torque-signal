@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useState, type ReactNode } from
 import type { Address } from "viem";
 import { explain, type Session } from "./chain";
 
-export interface AppState { session: Session | null; token: Address; connect: () => Promise<Session | null> }
+export interface AppState { session: Session | null; token: Address; connect: () => Promise<Session | null>; disconnect: () => Promise<void> }
 export const AppContext = createContext<AppState>(null!);
 export const useApp = () => useContext(AppContext);
 

@@ -55,6 +55,8 @@ legend { padding: 0 10px 0 0; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 0 20px; }
 .line { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .line > input, .line > select { flex: 1; }
+.line.wallet { flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; margin-bottom: 20px; }
+.line.wallet span { font: 500 13px var(--mono); color: var(--soft); overflow-wrap: anywhere; min-width: 0; }
 .line.share { flex-wrap: wrap; }
 .line.share label { flex: 1 1 180px; }
 .line.share input { flex: 0 0 84px; width: 84px; }

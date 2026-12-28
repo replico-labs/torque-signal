@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Address } from "viem";
 import { isAddress } from "viem";
 import { AppContext, useAction, until } from "./app-context";
-import { client, connect as openWallet, money, short, type Session } from "./chain";
+import { client, connect as openWallet, disconnect as closeWallet, money, short, type Session } from "./chain";
 import { factoryAbi } from "./abi";
 import { FACTORY } from "./config";
 import { listMarkets, type Market } from "./market";
@@ -52,7 +52,11 @@ export function App() {
     });
     return s;
   }, [wallet.run]);
-  const state = useMemo(() => token && { session, token, connect }, [session, token, connect]);
+  const disconnect = useCallback(async () => {
+    if (session) await closeWallet(session);
+    setSession(null);
+  }, [session]);
+  const state = useMemo(() => token && { session, token, connect, disconnect }, [session, token, connect, disconnect]);
 
   const [page, arg] = path;
   return (

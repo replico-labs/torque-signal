@@ -31,6 +31,8 @@ declare global {
 
 export interface Session { account: Address; wallet: WalletClient; sdk: ZamaSDK }
 
+const LEFT = "torque-signal-disconnected";
+
 async function relayer() {
   if (LOCAL) return (await import("@zama-fhe/sdk/cleartext")).cleartext();
   return (await import("@zama-fhe/sdk/web")).web();
@@ -42,6 +44,7 @@ export async function connect(silent = false): Promise<Session | null> {
     if (silent) return null;
     throw new Error("No wallet found. Install MetaMask or another browser wallet, then reload.");
   }
+  if (silent && localStorage.getItem(LEFT)) return null;
   const accounts = (await eth.request({ method: silent ? "eth_accounts" : "eth_requestAccounts" })) as Address[];
   if (!accounts[0]) return null;
   const wallet = createWalletClient({ account: accounts[0], chain, transport: custom(eth) });
@@ -63,7 +66,16 @@ export async function connect(silent = false): Promise<Session | null> {
       relayers: { [fheChain.id]: await relayer() } as never,
     }),
   );
+  localStorage.removeItem(LEFT);
   return { account: accounts[0], wallet, sdk };
+}
+
+/** Forgets the signed decryption permits and asks the wallet to forget this site. */
+export async function disconnect(s: Session) {
+  // Wallets that can't revoke would reconnect on the next visit, so remember it here.
+  localStorage.setItem(LEFT, "1");
+  await s.sdk.permits.clear().catch(() => {});
+  await window.ethereum?.request({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] } as never).catch(() => {});
 }
 
 /** Simulates first, so a refusal is explained before the wallet opens. */

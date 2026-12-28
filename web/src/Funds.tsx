@@ -29,7 +29,7 @@ export async function privateBalance(s: Session, token: Address): Promise<bigint
 }
 
 export function Funds() {
-  const { session, token, connect } = useApp();
+  const { session, token, connect, disconnect } = useApp();
   const [open, setOpen] = useState<bigint | null>(null);
   const [hidden, setHidden] = useState<bigint | null>(null);
   const [amount, setAmount] = useState("500");
@@ -58,6 +58,10 @@ export function Funds() {
   return (
     <section className="band narrow">
       <h1>Wallet</h1>
+      <div className="line wallet">
+        <span>{session.account}</span>
+        <button className="quiet" disabled={action.busy} onClick={disconnect}>Disconnect</button>
+      </div>
       <p>Bets are paid in private USDC: a version of USDC whose balances and transfers are encrypted.</p>
       <dl className="balances">
         <div><dt>USDC, public</dt><dd>{open === null ? "…" : money(open)}</dd></div>

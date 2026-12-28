@@ -221,6 +221,22 @@ try {
   await winner.shot("wallet-phone");
   console.log("winner withdrew to public USDC");
 
+  // Disconnecting lasts through a reload, and connecting again undoes it.
+  await noSidewaysScroll(winner, "phone wallet");
+  const account = winner.locator("header .account");
+  await winner.getByRole("button", { name: "Disconnect" }).click();
+  await account.waitFor({ state: "detached" });
+  await winner.reload();
+  const again = winner.locator("header").getByRole("button", { name: "Connect wallet" });
+  await again.waitFor();
+  await winner.waitForTimeout(500);
+  assert.equal(await account.count(), 0);
+  await again.click();
+  await account.waitFor();
+  await winner.reload();
+  await account.waitFor();
+  console.log("disconnect and reconnect work");
+
   // Track record: 650 of 920 was on the winner, and backer 1 had it all there.
   await winner.goto(`${SITE}/#/record`);
   await winner.getByRole("heading", { name: "The crowd was right in 1 of 1 market" }).waitFor();
