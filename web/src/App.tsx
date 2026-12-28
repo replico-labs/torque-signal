@@ -71,7 +71,7 @@ export function App() {
         {session ? <a className="account" href="#/wallet">{short(session.account)}</a>
           : <button className="quiet" onClick={connect} disabled={wallet.busy}>Connect wallet</button>}
       </header>
-      {wallet.error && <p className="error band">{wallet.error}</p>}
+      {wallet.error && !session && <p className="error band">{wallet.error}</p>}
       <main>
         {failed ? <p className="band empty">{failed}</p> : !state ? <p className="band empty">Loading…</p> : (
           <AppContext.Provider value={state}>

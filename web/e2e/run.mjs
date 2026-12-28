@@ -74,6 +74,34 @@ try {
   const url = sponsor.url();
   console.log("market opened");
 
+  // MetaMask refuses with plain objects, and may connect later on its own.
+  const stranger = await (await browser.newContext()).newPage();
+  stranger.setDefaultTimeout(20000);
+  await stranger.addInitScript((me) => {
+    let connected = false, tries = 0;
+    const heard = {};
+    window.ethereum = {
+      on(name, f) { heard[name] = f; }, removeListener() {},
+      async request({ method }) {
+        if (method === "eth_accounts") return connected ? [me] : [];
+        if (method === "eth_chainId") return "0x7a69";
+        throw tries++ ? { code: -32002, message: "Already processing eth_requestAccounts. Please wait." } : { code: 4001, message: "User rejected the request." };
+      },
+    };
+    window.approve = () => { connected = true; heard.accountsChanged([me]); };
+  }, accounts[9]);
+  await stranger.goto(`${SITE}/#/wallet`);
+  const ask = stranger.locator("header").getByRole("button", { name: "Connect wallet" });
+  await ask.click();
+  await stranger.getByText("You cancelled the request in your wallet.").waitFor();
+  await ask.click();
+  await stranger.getByText("Your wallet already has a request waiting.").waitFor();
+  await stranger.evaluate(() => window.approve());
+  await stranger.locator("header .account").waitFor();
+  assert.equal(await stranger.locator("p.error").count(), 0);
+  await stranger.close();
+  console.log("wallet refusals are explained, and cleared once connected");
+
   // A second sponsor's invite-only market, which is then called off.
   const host = await person("host", accounts[8]);
   await host.goto(`${SITE}/#/new`);

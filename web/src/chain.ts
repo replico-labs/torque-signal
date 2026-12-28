@@ -87,8 +87,9 @@ const REASONS: Record<string, string> = {
   CommitmentMismatch: "These reward rules or key don't match what was sealed when the market opened.",
   BadWinners: "Pick a different option for each winning place.",
   NothingToClaim: "There's nothing left for you to claim here.",
-  TooManyOptions: "A market can have at most 12 options.",
+  TooManyOptions: "This market already has as many options as it can take.",
   ListingClosed: "Only the sponsor can add options to this market.",
+  WrongMode: "This market takes bets in a different way. Reload the page.",
   BadConfig: "Some of these settings aren't allowed. Check the dates, amounts and options.",
   BadRules: "The reward shares must add up to 100%.",
 };
@@ -102,8 +103,11 @@ export function explain(e: unknown): string {
     if (/insufficient funds/i.test(e.message)) return "Your wallet needs a little test BNB to pay for gas.";
     return e.shortMessage;
   }
-  const m = e instanceof Error ? e.message : String(e);
-  return /rejected|denied/i.test(m) ? "You cancelled the request in your wallet." : m;
+  // Wallets reject with plain objects ({ code, message }), not Errors.
+  const { code, message } = (typeof e === "object" && e ? e : { message: e }) as { code?: unknown; message?: unknown };
+  if (code === -32002) return "Your wallet already has a request waiting. Open it, answer that request, then try again.";
+  const m = typeof message === "string" && message ? message : "Something went wrong in your wallet. Try again.";
+  return code === 4001 || /rejected|denied/i.test(m) ? "You cancelled the request in your wallet." : m;
 }
 
 export const units = (text: string) => parseUnits(text.trim() || "0", DECIMALS);
