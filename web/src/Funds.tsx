@@ -28,6 +28,42 @@ export async function privateBalance(s: Session, token: Address): Promise<bigint
   return (await reveal(s, token, [handle]))[0];
 }
 
+/** Has `amount` of public test USDC ready for `spender` to take. */
+export async function approvePublic(s: Session, token: Address, spender: Address, amount: bigint, step: (t: string) => void) {
+  const [underlying, rate] = await Promise.all([
+    client.readContract({ address: token, abi: cTokenAbi, functionName: "underlying" }),
+    client.readContract({ address: token, abi: cTokenAbi, functionName: "rate" }),
+  ]);
+  const raw = amount * rate;
+  const [has, allowed] = await Promise.all([
+    client.readContract({ address: underlying, abi: erc20Abi, functionName: "balanceOf", args: [s.account] }),
+    client.readContract({ address: underlying, abi: erc20Abi, functionName: "allowance", args: [s.account, spender] }),
+  ]);
+  if (has < raw) {
+    step("Getting test USDC…");
+    await mintTest(s, token, raw - has);
+  }
+  if (allowed < raw) {
+    step("Approve the USDC in your wallet…");
+    await send(s, underlying, erc20Abi, "approve", [spender, raw]);
+  }
+}
+
+/** Makes sure `value` is there to stake. A contract can't refuse a short balance without leaking it. */
+export async function ensurePrivate(s: Session, token: Address, value: bigint, step: (t: string) => void) {
+  step("Sign in your wallet to check your private balance…");
+  const have = await privateBalance(s, token);
+  if (have >= value) return;
+  // Converting is public. Rounding up to whole thousands keeps the amount
+  // from matching the stake.
+  const lot = units("1000");
+  const need = ((value - have + lot - 1n) / lot) * lot;
+  step("Getting test USDC…");
+  const rate = await client.readContract({ address: token, abi: cTokenAbi, functionName: "rate" });
+  await mintTest(s, token, need * rate);
+  await shield(s, token, need, step);
+}
+
 export function Funds() {
   const { session, token, connect, disconnect } = useApp();
   const [open, setOpen] = useState<bigint | null>(null);
@@ -62,7 +98,7 @@ export function Funds() {
         <span>{session.account}</span>
         <button className="quiet" disabled={action.busy} onClick={disconnect}>Disconnect</button>
       </div>
-      <p>Bets are paid in private USDC: a version of USDC whose balances and transfers are encrypted.</p>
+      <p>Stakes are paid in private USDC: a version of USDC whose balances and transfers are encrypted.</p>
       <dl className="balances">
         <div><dt>USDC, public</dt><dd>{open === null ? "…" : money(open)}</dd></div>
         <div>

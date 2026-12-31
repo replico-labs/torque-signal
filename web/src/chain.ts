@@ -5,8 +5,7 @@ import {
 } from "viem";
 import { ZamaSDK } from "@zama-fhe/sdk";
 import { createConfig } from "@zama-fhe/sdk/viem";
-import { chain, DECIMALS, FACTORY, fheChain, LOCAL, RPC } from "./config";
-import { factoryAbi } from "./abi";
+import { chain, DECIMALS, fheChain, LOCAL, RPC } from "./config";
 
 export const client = createPublicClient({ chain, transport: http(RPC, { batch: true }), pollingInterval: 1000 });
 
@@ -92,18 +91,15 @@ export async function send(s: Session, address: Address, abi: Abi | readonly unk
 
 const REASONS: Record<string, string> = {
   WrongPhase: "This step isn't available at the market's current stage. Reload to see where it is.",
-  NotInvited: "This market is invite-only and your wallet isn't on the list.",
-  SponsorCannotBack: "The sponsor can't back their own market.",
-  AnalyticsFrozen: "Analytics stop updating for the last quarter of the backing period.",
-  AlreadyBacked: "Someone has already backed this market, so it can't be called off.",
-  CommitmentMismatch: "These reward rules or key don't match what was sealed when the market opened.",
-  BadWinners: "Pick a different option for each winning place.",
   NothingToClaim: "There's nothing left for you to claim here.",
-  TooManyOptions: "This market already has as many options as it can take.",
-  ListingClosed: "Only the sponsor can add options to this market.",
-  WrongMode: "This market takes bets in a different way. Reload the page.",
-  BadConfig: "Some of these settings aren't allowed. Check the dates, amounts and options.",
-  BadRules: "The reward shares must add up to 100%.",
+  BadConfig: "Some of these settings aren't allowed. Check the dates and amounts.",
+  CannotPlay: "This wallet gives the answer, so it can't play here.",
+  TooEarly: "It's too early for this step.",
+  TooLate: "The deadline for an answer has passed. Everyone can be refunded instead.",
+  OnlyResolver: "Only the wallet named for this market can post the answer.",
+  BadRound: "That isn't the first price after the agreed time. Reload and try again.",
+  BadAnswer: "That answer isn't one this market can take.",
+  Full: "This market has as many players as it can take.",
 };
 
 export function explain(e: unknown): string {
@@ -128,14 +124,10 @@ export const money = (v: bigint, digits = 2) =>
 export const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 export const ZERO_HANDLE = ("0x" + "0".repeat(64)) as Hex;
 
-/** Decrypts values only this wallet may read, from one market. */
-export const reveal = (s: Session, contract: Address, handles: readonly Hex[]) =>
-  revealMany(s, handles.map((handle) => ({ contract, handle })));
-
-/** The same across several markets. */
-export async function revealMany(s: Session, items: readonly { contract: Address; handle: Hex }[]): Promise<bigint[]> {
-  const real = [...new Map(items.filter((x) => x.handle !== ZERO_HANDLE).map((x) => [x.handle, x])).values()];
-  const read = () => s.sdk.decryption.decryptValues(real.map((x) => ({ encryptedValue: x.handle, contractAddress: x.contract })));
+/** Decrypts values only this wallet may read. */
+export async function reveal(s: Session, contract: Address, handles: readonly Hex[]): Promise<bigint[]> {
+  const real = [...new Set(handles.filter((h) => h !== ZERO_HANDLE))];
+  const read = () => s.sdk.decryption.decryptValues(real.map((encryptedValue) => ({ encryptedValue, contractAddress: contract })));
   let out: Awaited<ReturnType<typeof read>> = {};
   if (real.length) {
     // A value computed moments ago, or a clock slightly ahead of the chain, is
@@ -150,9 +142,5 @@ export async function revealMany(s: Session, items: readonly { contract: Address
       }
     }
   }
-  return items.map((x) => BigInt((out as Record<string, bigint>)[x.handle] ?? 0n));
+  return handles.map((h) => BigInt((out as Record<string, bigint>)[h] ?? 0n));
 }
-
-/** Only markets made by our factory: any other contract could lie about its state. */
-export const isOurMarket = (market: Address) =>
-  client.readContract({ address: FACTORY, abi: factoryAbi, functionName: "isMarket", args: [market] });
