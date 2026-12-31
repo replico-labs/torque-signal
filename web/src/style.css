@@ -142,6 +142,21 @@ svg text { font-size: 12px; fill: var(--soft); }
 .data { fill: none; stroke: var(--money); stroke-width: 2; stroke-linejoin: round; }
 .dot { fill: var(--money); stroke: var(--bg); stroke-width: 2; }
 .tip { position: absolute; top: -8px; transform: translateX(-50%); background: var(--ink); color: var(--bg); font-size: 13px; padding: 4px 8px; border-radius: 4px; white-space: nowrap; pointer-events: none; }
+.toggle { gap: 6px; }
+.toggle button { min-height: 36px; padding: 4px 12px; font-size: 14px; }
+.toggle button[aria-pressed=true] { border-color: var(--green); }
+/* Series colours, checked for colour blindness on --bg. Options past the sixth share a neutral. */
+.odds li, .line-chart g { --c: #7d8a82; }
+.s0.s0.s0 { --c: #3987e5; } .s1.s1.s1 { --c: #d95926; } .s2.s2.s2 { --c: #199e70; }
+.s3.s3.s3 { --c: #c98500; } .s4.s4.s4 { --c: #d55181; } .s5.s5.s5 { --c: #9085e9; }
+.odds { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 14px; }
+.odds li { display: flex; align-items: center; gap: 7px; }
+.odds i { width: 10px; height: 10px; border-radius: 50%; background: var(--c); flex: none; }
+.odds span { overflow-wrap: anywhere; }
+.odds b { font: 500 15px var(--mono); }
+.odds small { color: var(--soft); font-size: 12px; }
+.line-chart path:not([class]) { fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; }
+.line-chart circle:not([class]) { fill: var(--c); stroke: var(--bg); stroke-width: 2; }
 .panels { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 20px; }
 
 .column { fill: var(--money); }

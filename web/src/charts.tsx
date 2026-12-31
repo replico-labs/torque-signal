@@ -267,26 +267,58 @@ function biggestMove(options: readonly string[], at: number[], all: number[][]):
   return `Biggest move: ${options[best.i]} ${best.by > 0 ? "gained" : "lost"} ${n} ${n === 1 ? "point" : "points"} between ${when(at[best.k - 1])} and ${when(at[best.k])}.`;
 }
 
-/** One small panel per option: how its share of the money moved. */
-export function Drift({ options, rounds }: { options: readonly string[]; rounds: { at: number; figures: Figures }[] }) {
+/** What the crowd thinks each option's chances are, over time: one line per option. */
+export function Odds({ options, rounds }: { options: readonly string[]; rounds: { at: number; figures: Figures }[] }) {
+  const [people, setPeople] = useState(false);
+  const [ref, w] = useWidth();
+  const [hover, setHover] = useState<number | null>(null);
   const real = rounds.filter((r) => r.figures.participants > 0);
   // A refresh that came too early repeats the old figures; it isn't a data point.
   const steps = real.filter((r, i) => i === 0 || r.figures.participants !== real[i - 1].figures.participants);
-  if (steps.length < 2) return null;
-  const all = steps.map((r) => shares(r.figures.totals.map(Number)));
-  const max = Math.min(1, Math.ceil(Math.max(...all.flat()) * 10) / 10);
+  if (!steps.length) return null;
+  if (steps.length < 2) return <><h3>Probability over time</h3><p className="hint">The graph starts at your second update.</p></>;
+  const all = steps.map((r) => { const s = shares(people ? [...r.figures.backers] : r.figures.totals.map(Number)); return options.map((_, i) => s[i] ?? 0); });
+  const max = Math.min(1, (Math.floor(Math.max(...all.flat()) * 10) + 1) / 10);
+  const height = 300, pad = { l: 8, r: 44, t: 12, b: 26 };
+  const to = steps[steps.length - 1].at, start = steps[0].at;
+  const x = (t: number) => pad.l + ((t - start) / Math.max(1, to - start)) * (w - pad.l - pad.r);
+  const y = (v: number) => height - pad.b - (v / max) * (height - pad.t - pad.b);
+  const at = hover ?? steps.length - 1;
+  const ticks = [0, 1, 2, 3, 4].map((k) => (max * k) / 4);
   return (
     <>
-      <h3>How shares of the money moved</h3>
+      <h3>Probability over time</h3>
       <p>{biggestMove(options, steps.map((r) => r.at), all)}</p>
-      <div className="panels">
-        {options.map((o, i) => (
-          <div key={i}>
-            <h4>{o}</h4>
-            <Line points={steps.map((r, k) => ({ t: r.at, v: all[k][i] ?? 0 }))} from={steps[0].at} to={steps[steps.length - 1].at} max={max} height={120} format={pct} label={`${o}, share of money`} />
-          </div>
-        ))}
+      <div className="buttons toggle" role="group" aria-label="Count by">
+        <button className="quiet" aria-pressed={!people} onClick={() => setPeople(false)}>By money</button>
+        <button className="quiet" aria-pressed={people} onClick={() => setPeople(true)}>By backers</button>
       </div>
+      <ul className="odds">
+        {options.map((o, i) => {
+          const by = Math.round((all[at][i] - all[0][i]) * 100);
+          return <li key={i} className={`s${i}`}><i /><span>{o}</span><b>{pct(all[at][i])}</b><small>{by > 0 ? `▲ ${by}` : by < 0 ? `▼ ${-by}` : "0"}</small></li>;
+        })}
+      </ul>
+      <div className="line-chart" ref={ref}>
+        <svg width={w} height={height} role="img" aria-label={`Probability over time. Latest: ${options.map((o, i) => `${o} ${pct(all[all.length - 1][i])}`).join(", ")}.`}
+          onPointerLeave={() => setHover(null)} onPointerMove={(e) => {
+            const px = e.clientX - e.currentTarget.getBoundingClientRect().left;
+            setHover(steps.reduce((best, r, k) => (Math.abs(x(r.at) - px) < Math.abs(x(steps[best].at) - px) ? k : best), 0));
+          }}>
+          {ticks.map((v) => <g key={v}><line className="grid" x1={pad.l} x2={w - pad.r} y1={y(v)} y2={y(v)} /><text x={w - pad.r + 8} y={y(v) + 4}>{Math.round(v * 100)}%</text></g>)}
+          <text x={pad.l} y={height - 6}>{when(start)}</text>
+          {w > 300 && <text x={w - pad.r} y={height - 6} textAnchor="end">{when(to)}</text>}
+          {hover !== null && <line className="cross" x1={x(steps[at].at)} x2={x(steps[at].at)} y1={pad.t} y2={height - pad.b} />}
+          {options.map((_, i) => (
+            <g key={i} className={`s${i}`}>
+              <path d={steps.map((r, k) => `${k ? "L" : "M"}${x(r.at)},${y(all[k][i])}`).join("")} />
+              <circle cx={x(steps[at].at)} cy={y(all[at][i])} r={4.5} />
+            </g>
+          ))}
+        </svg>
+        {hover !== null && <div className="tip" style={{ left: Math.min(Math.max(x(steps[at].at), 70), w - 70) }}>{when(steps[at].at)}, {steps[at].figures.participants} backers</div>}
+      </div>
+      <p className="hint">{people ? "Each option's share of the backers." : "Each option's share of the money staked, which is how a betting market reads probability."} The arrows count points since your first update.</p>
     </>
   );
 }

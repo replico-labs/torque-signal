@@ -159,7 +159,7 @@ try {
   await skip(86400);
   await sponsor.reload();
   await sponsor.getByRole("button", { name: "Update analytics" }).click();
-  await settle(sponsor, sponsor.getByRole("heading", { name: "How shares of the money moved" }));
+  await settle(sponsor, sponsor.getByRole("heading", { name: "Probability over time" }));
   assert.equal(await sponsor.locator(".figures dd").first().innerText(), "6");
   await sponsor.getByText("Biggest move: Paper Lantern gained 13 points").waitFor();
   await sponsor.getByText("37 points more money").waitFor();

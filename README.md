@@ -66,7 +66,7 @@ All worked out in the browser from per-option totals and backer counts. Nothing 
 | Where money and people disagree | two dots per option, widest gap first | same |
 | Total staked, average per backer, average stake per option | figures and a table | same |
 | Lead over second place, options in real contention, options per backer | figures | same |
-| How each option's share moved, and the biggest move | a line per option | the sponsor only |
+| Probability over time, by money or by backers, and the biggest move | one graph with a line per option and a point per update | the sponsor only |
 | Wallets joined, bets placed, turnout for invite-only markets | figures, a running line and bets per hour or day | everyone, at any time |
 | Stake sizes: backers in each of six bands, and the band the median falls in | columns and a sentence | the sponsor in batches while open; everyone after close |
 | Share of the money held by the three largest backers | a sentence | everyone, after close |
@@ -111,6 +111,8 @@ cd ../web && npm install && npm run e2e
 The second command replays a full market on a fork of BNB testnet, against the real cUSDCMock and Zama addresses. The third starts a local chain with Zama's cleartext test stack and plays a sponsor and six backers through the website in a real browser. In both, the encryption is simulated by Zama's test tools. `SERVE=1 npm run e2e` leaves the local site running instead.
 
 `web/e2e/live.mjs` plays five short markets through the website on the real testnet, with real encryption: invites, sealed splits, two winners, backers adding options, both analytics rounds, a forecast market with teams, a market called off, one with too few people, and one whose sponsor misses the deadline.
+
+`web/e2e/crowd.mjs` is a load test: it sends a simulated crowd of real testnet wallets into an open market with random encrypted bets, some of them deliberately bad, and checks that every position and the published totals match what was really bet. Its wallets are ours, so its numbers show that the system works, not how many people use it. Our market "Which use case should Torque Signal launch with first?" (`0x5223e8A1705755881a68024f4af1E7703171A703`) includes bets from this test.
 
 ## Deploy
 

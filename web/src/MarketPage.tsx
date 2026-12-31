@@ -5,7 +5,7 @@ import { client, cTokenAbi, isOurMarket, money, reveal, send, short, units, type
 import { marketAbi } from "./abi";
 import { EXPLORER } from "./config";
 import { describeRules, findKey, loadDetail, parseKey, rewardOf, saveKey, unitOf, type Detail, type RulesKey } from "./market";
-import { Activity, Belief, Drift, Groups, headline, Joined, Sizes, type Figures } from "./charts";
+import { Activity, Belief, Groups, headline, Joined, Odds, Sizes, type Figures } from "./charts";
 import { privateBalance, shield, mintTest } from "./Funds";
 
 interface Props { m: Detail; action: Action; reload: () => Promise<void> }
@@ -190,10 +190,10 @@ function History({ m }: { m: Detail }) {
   const { session } = useApp();
   const action = useAction();
   const [seen, setSeen] = useState<Seen | null>(null);
-  if (seen) return <Drift options={m.options} rounds={[...seen, { at: m.closesAt, figures: m.results! }]} />;
+  if (seen) return <Odds options={m.options} rounds={[...seen, { at: m.closesAt, figures: m.results! }]} />;
   return (
     <>
-      <h3>How shares of the money moved</h3>
+      <h3>Probability over time</h3>
       <p className="hint">Only you can read the updates from before backing closed.</p>
       <button className="quiet" disabled={action.busy} onClick={() => action.run(async (step) => { step("Sign in your wallet to decrypt…"); setSeen(await readRounds(session!, m)); })}>Decrypt my updates</button>
       <Status action={action} />
@@ -214,8 +214,7 @@ function Analytics({ m, reload }: Omit<Props, "action">) {
       <h2>{latest ? headline(m.options, pad(latest.figures), m.forecasts) : "Your analytics are ready to decrypt"}</h2>
       <p className="hint">Only you can read these figures. They move in groups of at least {m.crowd} new backers, and they never say who chose what. An option with a single backer does show that stake, without a name.</p>
       {latest && latest.figures.participants === 0 && <p className="notice">Fewer than {m.crowd} people have backed an option so far. Update again when more have joined.</p>}
-      {latest && latest.figures.participants > 0 && <><Belief options={m.options} figures={pad(latest.figures)} /><Sizes figures={latest.figures} minStake={m.minStake} edges={m.edges} /></>}
-      {seen && <Drift options={m.options} rounds={seen} />}
+      {latest && latest.figures.participants > 0 && <><Odds options={m.options} rounds={seen!} /><Belief options={m.options} figures={pad(latest.figures)} /><Sizes figures={latest.figures} minStake={m.minStake} edges={m.edges} /></>}
       <div className="buttons">
         {!frozen && <button disabled={action.busy || m.walletCount < m.crowd} onClick={() => action.run(async (step) => {
           step("Confirm the update in your wallet…");
