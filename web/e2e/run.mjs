@@ -163,6 +163,8 @@ try {
   assert.equal(await sponsor.locator(".figures dd").first().innerText(), "6");
   await sponsor.getByText("Biggest move: Paper Lantern gained 13 points").waitFor();
   await sponsor.getByText("37 points more money").waitFor();
+  // Only one option can have three backers here, so there's nothing fair to compare.
+  await sponsor.getByText("once two options have at least 3 backers each").waitFor();
   // Stakes of 400, 60, 50, 40, 250 and 120, with bands from 10, 20, 50, 100, 250 and 1,000.
   const bands = (page) => page.locator(".sizes b").allInnerTexts();
   assert.deepEqual(await bands(sponsor), ["0", "1", "2", "1", "2", "0"]);

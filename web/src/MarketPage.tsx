@@ -5,7 +5,7 @@ import { client, cTokenAbi, isOurMarket, money, reveal, send, short, units, type
 import { marketAbi } from "./abi";
 import { EXPLORER } from "./config";
 import { describeRules, findKey, loadDetail, parseKey, rewardOf, saveKey, unitOf, type Detail, type RulesKey } from "./market";
-import { Activity, Belief, Groups, headline, Joined, Odds, Sizes, type Figures } from "./charts";
+import { Activity, Belief, Conviction, Groups, headline, Joined, Odds, Sizes, type Figures } from "./charts";
 import { privateBalance, shield, mintTest } from "./Funds";
 
 interface Props { m: Detail; action: Action; reload: () => Promise<void> }
@@ -153,6 +153,7 @@ function Results({ m }: { m: Detail }) {
     <section>
       <h2>{headline(m.options, f, m.forecasts)}</h2>
       <Belief options={m.options} figures={f} winners={m.winners} />
+      {!m.forecasts && <Conviction options={m.options} figures={f} />}
       <Sizes figures={f} minStake={m.minStake} edges={m.edges} top={m.top} />
       {m.phase === "Settled" && <>
         <h3>Where the reward went</h3>
@@ -214,7 +215,7 @@ function Analytics({ m, reload }: Omit<Props, "action">) {
       <h2>{latest ? headline(m.options, pad(latest.figures), m.forecasts) : "Your analytics are ready to decrypt"}</h2>
       <p className="hint">Only you can read these figures. They move in groups of at least {m.crowd} new backers, and they never say who chose what. An option with a single backer does show that stake, without a name.</p>
       {latest && latest.figures.participants === 0 && <p className="notice">Fewer than {m.crowd} people have backed an option so far. Update again when more have joined.</p>}
-      {latest && latest.figures.participants > 0 && <><Odds options={m.options} rounds={seen!} /><Belief options={m.options} figures={pad(latest.figures)} /><Sizes figures={latest.figures} minStake={m.minStake} edges={m.edges} /></>}
+      {latest && latest.figures.participants > 0 && <><Odds options={m.options} rounds={seen!} /><Belief options={m.options} figures={pad(latest.figures)} />{!m.forecasts && <Conviction options={m.options} figures={pad(latest.figures)} />}<Sizes figures={latest.figures} minStake={m.minStake} edges={m.edges} /></>}
       <div className="buttons">
         {!frozen && <button disabled={action.busy || m.walletCount < m.crowd} onClick={() => action.run(async (step) => {
           step("Confirm the update in your wallet…");

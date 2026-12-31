@@ -128,6 +128,10 @@ aside section { margin-bottom: 20px; }
 .bar { display: flex; align-items: center; gap: 8px; margin-top: 2px; height: 16px; }
 .bar i { height: 14px; border-radius: 0 4px 4px 0; }
 .bar b { font-weight: 500; font-size: 13px; }
+.against { position: relative; width: 82%; height: 14px; }
+.against i { display: block; }
+.conviction .hint { display: block; margin: 2px 0 0; }
+.against u { position: absolute; top: -3px; bottom: -3px; border-left: 2px solid var(--soft); margin-left: -1px; }
 details { margin-top: 12px; }
 summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--green); }
 .scroll { overflow-x: auto; }

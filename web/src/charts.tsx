@@ -130,6 +130,39 @@ export function Sizes({ figures, minStake, edges, top }: { figures: Figures; min
   );
 }
 
+/** How hard each option's backers lean on it: their average stake, where 100 is the market's average. */
+export function Conviction({ options, figures }: { options: readonly string[]; figures: Figures }) {
+  const enough = 3; // with fewer, the index would mostly describe one person
+  const people = figures.backers.reduce((a, b) => a + b, 0);
+  const typical = people ? Number(figures.totals.reduce((a, b) => a + b, 0n)) / people : 0;
+  const rows = options.map((name, i) => ({ name, n: figures.backers[i], total: figures.totals[i], index: figures.backers[i] >= enough && typical ? Math.round((Number(figures.totals[i]) / figures.backers[i] / typical) * 100) : null }))
+    .sort((a, b) => (b.index ?? -1) - (a.index ?? -1) || b.n - a.n);
+  const known = rows.filter((r) => r.index !== null);
+  if (known.length < 2) return <><h3>Conviction index</h3><p className="hint">Shows how much each option's backers stake against the market average, once two options have at least {enough} backers each.</p></>;
+  const top = known[0], low = known.at(-1)!;
+  const most = Math.max(top.index!, 100);
+  const gap = top.index! - 100;
+  return (
+    <>
+      <h3>Conviction index</h3>
+      <p>{top.index! - low.index! < 10 ? "Backers of every option are staking about the same." : `${top.name} has the most committed backers. They stake ${gap >= 1 ? `${gap}% more than` : "about the same as"} the average backing here.`}</p>
+      <div className="belief conviction">
+        {rows.map((r) => (
+          <div className="opt" key={r.name}>
+            <span className="name">{r.name}</span>
+            {r.index === null ? <span className="hint">{r.n ? `Too few backers to say (${r.n} of ${enough})` : "No backers yet"}</span>
+              : <span className="bar" title={`Average stake ${money(r.total / BigInt(r.n))} USDC from ${r.n} backers`}>
+                <span className="against"><i className="money" style={{ width: `${(r.index / most) * 100}%` }} /><u style={{ left: `${(100 / most) * 100}%` }} /></span>
+                <b>{r.index}</b>
+              </span>}
+          </div>
+        ))}
+      </div>
+      <p className="hint">The average stake behind each option, compared with the whole market. The line marks 100, the market average; 150 means half as much again. It needs {enough} backers, and one very large stake can still lift it. A big stake can also mean a bigger wallet.</p>
+    </>
+  );
+}
+
 /** One panel per team or role, on one scale. */
 export function Groups({ options, groups }: { options: readonly string[]; groups: readonly { name: string; participants: number; totals: readonly bigint[]; backers: readonly number[] }[] }) {
   const all = groups.filter((g) => g.participants > 0).map((g) => ({ ...g, m: shares(g.totals.map(Number)), p: shares([...g.backers]) }));

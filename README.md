@@ -65,6 +65,7 @@ All worked out in the browser from per-option totals and backer counts. Nothing 
 | Share of money and share of backers, per option | paired bars and a one-line finding | the sponsor in batches while open; everyone after close |
 | Where money and people disagree | two dots per option, widest gap first | same |
 | Total staked, average per backer, average stake per option | figures and a table | same |
+| Conviction index: average stake behind each option, where 100 is the market average (needs 3 backers; not for forecasts) | a bar per option with a line at 100 | same |
 | Lead over second place, options in real contention, options per backer | figures | same |
 | Probability over time, by money or by backers, and the biggest move | one graph with a line per option and a point per update | the sponsor only |
 | Wallets joined, bets placed, turnout for invite-only markets | figures, a running line and bets per hour or day | everyone, at any time |
