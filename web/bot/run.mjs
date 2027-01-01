@@ -6,6 +6,7 @@
 //                                   (--at=2027-01-05T12:00Z pretends it is then)
 //   BOT_KEY=0x… node bot/run.mjs    one round
 //   … --every=15                    a round every 15 minutes, until stopped
+//   … --every=15 --for=80          the same, for 80 minutes
 //   … --only=bnb,sports             just these sources or groups
 //
 // It keeps no files. Everything it needs to know is on the chain, so it can
@@ -25,6 +26,9 @@ const flag = (n) => process.argv.find((a) => a === `--${n}` || a.startsWith(`--$
 const settings = Object.fromEntries(readFileSync(new URL("../.env.production", import.meta.url), "utf8").split("\n").filter((l) => l.includes("=")).map((l) => l.split("=")));
 const FACTORY = process.env.PRECISION ?? settings.VITE_PRECISION;
 const ORACLE = process.env.ORACLE ?? settings.VITE_ORACLE;
+// Earlier ones: nothing new opens there, but what was played still gets settled.
+const before = (name) => (settings[name] ? settings[name].trim().split(",") : []);
+const FACTORIES = [FACTORY, ...before("VITE_PRECISION_BEFORE")], ORACLES = [ORACLE, ...before("VITE_ORACLE_BEFORE")];
 const RPC = process.env.RPC || "https://bsc-testnet-rpc.publicnode.com";
 const DRY = flag("dry");
 const only = typeof flag("only") === "string" ? flag("only").split(",") : null;
@@ -126,27 +130,28 @@ async function roundAt(feed, t) {
 }
 
 /** Has the bond ready. The test USDC can be minted by anyone. */
-async function bondReady() {
-  const [usd, bond] = await Promise.all([read(ORACLE, oracleAbi, "bondToken"), read(ORACLE, oracleAbi, "bond")]);
+async function bondReady(oracle) {
+  const [usd, bond] = await Promise.all([read(oracle, oracleAbi, "bondToken"), read(oracle, oracleAbi, "bond")]);
   if ((await read(usd, tokenAbi, "balanceOf", [account.address])) < bond) await send("mint test USDC for the bond", usd, tokenAbi, "mint", [account.address, bond * 10n]);
-  if ((await read(usd, tokenAbi, "allowance", [account.address, ORACLE])) < bond) await send("approve the bond", usd, tokenAbi, "approve", [ORACLE, maxUint256]);
+  if ((await read(usd, tokenAbi, "allowance", [account.address, oracle])) < bond) await send("approve the bond", usd, tokenAbi, "approve", [oracle, maxUint256]);
 }
 
 async function oracleStep(m, now) {
+  const oracle = m.config.from;
   let s = m.source;
   // The list may have changed since this one opened. A number in other units would be wrong.
   if (s && (s.unit !== m.config.unit || s.decimals !== m.config.decimals)) { log(`"${m.title}" is counted in ${m.config.unit}, and the list now says ${s.unit}: answer it on the site`); s = undefined; }
-  const [status, , , value, , proposedAt] = await read(ORACLE, oracleAbi, "answers", [m.address]);
-  const window = await read(ORACLE, oracleAbi, "window");
+  const [status, , , value, , proposedAt] = await read(oracle, oracleAbi, "answers", [m.address]);
+  const window = await read(oracle, oracleAbi, "window");
   const say = (v) => `${formatUnits(v, m.config.decimals)} ${m.config.unit}`;
   if (status === 0 && s) {
     const v = await measure(s, m.day);
     if (v === null) return log(`${s.id} ${m.day}: not published yet`);
-    if (!DRY) await bondReady();
-    return send(`propose ${say(v)} for "${m.title}"`, ORACLE, oracleAbi, "propose", [m.address, v, s.url(m.day)]);
+    if (!DRY) await bondReady(oracle);
+    return send(`propose ${say(v)} for "${m.title}"`, oracle, oracleAbi, "propose", [m.address, v, s.url(m.day)]);
   }
   if (status !== 1) return;
-  if (now >= proposedAt + window) return send(`finalize ${say(value)} for "${m.title}"`, ORACLE, oracleAbi, "finalize", [m.address]);
+  if (now >= proposedAt + window) return send(`finalize ${say(value)} for "${m.title}"`, oracle, oracleAbi, "finalize", [m.address]);
   if (!s) return;
   const v = await measure(s, m.day);
   if (v === null) return;
@@ -154,8 +159,8 @@ async function oracleStep(m, now) {
   const reach = m.config.relative ? (v * m.config.cutoff) / 10_000n : m.config.cutoff;
   const off = v > value ? v - value : value - v;
   if (off * 10n <= reach || off === 0n) return;
-  if (!DRY) await bondReady();
-  await send(`challenge ${say(value)} with ${say(v)} for "${m.title}"`, ORACLE, oracleAbi, "challenge", [m.address, v, s.url(m.day)]);
+  if (!DRY) await bondReady(oracle);
+  await send(`challenge ${say(value)} with ${say(v)} for "${m.title}"`, oracle, oracleAbi, "challenge", [m.address, v, s.url(m.day)]);
 }
 
 let zama;
@@ -180,7 +185,7 @@ async function settle(m, now) {
     const round = await roundAt(m.config.from, m.config.answerAt);
     if (round === null) return log(`"${m.title}" is waiting for Chainlink's next price`);
     await send(`bring in the price for "${m.title}"`, m.address, precisionAbi, "answerFromFeed", [round]);
-  } else if (m.config.source === 0 && same(m.config.from, ORACLE)) await oracleStep(m, now);
+  } else if (m.config.source === 0 && ORACLES.some((o) => same(o, m.config.from))) await oracleStep(m, now);
   if (!DRY) await count(m);
 }
 
@@ -197,9 +202,10 @@ async function round() {
   forget();
   const tried = async (what, work) => { try { await work(); } catch (e) { failed++; log(`FAILED ${what}: ${e.shortMessage ?? e.message}`); } };
   const now = DRY && typeof flag("at") === "string" ? Date.parse(flag("at")) / 1000 : Number((await chain.getBlock()).timestamp);
-  const markets = await Promise.all((await read(FACTORY, precisionFactoryAbi, "getMarkets", [0n, BigInt(LOOK_BACK)])).map(load));
+  const pages = await Promise.all(FACTORIES.map((f) => read(f, precisionFactoryAbi, "getMarkets", [0n, BigInt(LOOK_BACK)])));
+  const [markets, ...older] = await Promise.all(pages.map((page) => Promise.all(page.map(load))));
   // One at a time: they share a wallet.
-  for (const m of markets) await tried(m.title, () => settle(m, now));
+  for (const m of [...markets, ...older.flat()]) await tried(m.title, () => settle(m, now));
   for (const s of list) {
     if (!DRY && (await chain.getBalance({ address: account.address })) < KEEP) { log("too little BNB to open more; what's left is for settling"); break; }
     await tried(`open ${s.id}`, () => open(s, markets, now));
@@ -210,8 +216,10 @@ async function round() {
 
 const every = Number(flag("every"));
 if (every > 0 && flag("every") !== true) {
+  const end = typeof flag("for") === "string" ? Date.now() + Number(flag("for")) * 60_000 : Infinity;
   for (;;) {
-    await round().catch((e) => log(`FAILED round: ${e.shortMessage ?? e.message}`));
+    const failed = await round().catch((e) => { log(`FAILED round: ${e.shortMessage ?? e.message}`); return 1; });
+    if (Date.now() + every * 60_000 > end) process.exit(failed ? 1 : 0);
     await new Promise((ok) => setTimeout(ok, every * 60_000));
   }
 }

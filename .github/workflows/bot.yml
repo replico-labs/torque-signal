@@ -1,4 +1,6 @@
-# Opens and settles predictions every half hour. It stays off until the
+# Opens and settles predictions. GitHub starts it when it has room, often only
+# every few hours, so each run stays for 80 minutes: long enough to propose an
+# answer and, an hour later, make it final. It stays off until the
 # repository has a variable BOT set to "on" and a secret BOT_KEY: the private
 # key of a wallet made for this, holding only a little test BNB.
 name: Prediction bot
@@ -15,7 +17,7 @@ jobs:
   round:
     if: vars.BOT == 'on'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 100
     defaults:
       run:
         working-directory: web
@@ -29,7 +31,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci --ignore-scripts
-      - run: node bot/run.mjs
+      - run: node bot/run.mjs --every=13 --for=80
         env:
           BOT_KEY: ${{ secrets.BOT_KEY }}
           RPC: ${{ vars.RPC }}

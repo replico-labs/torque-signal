@@ -108,7 +108,11 @@ const REASONS: Record<string, string> = {
   OnlyResolver: "Only the wallet named for this market can post the answer.",
   BadRound: "That isn't the first price after the agreed time. Reload and try again.",
   BadAnswer: "That answer isn't one this market can take.",
-  Full: "This market has as many players as it can take.",
+  Full: "This market has as many players or trades as it can take.",
+  NotTrading: "Trading is only open between the close of predictions and the time the answer is taken.",
+  NotListed: "That prediction isn't for sale any more.",
+  NotYours: "That belongs to another wallet.",
+  OfferGone: "That offer has run out, been taken back or already been tried.",
 };
 
 export function explain(e: unknown): string {

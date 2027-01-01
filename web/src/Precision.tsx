@@ -3,8 +3,9 @@ import { isAddress, parseEventLogs, zeroAddress, type Address, type Hex } from "
 import { Field, Status, until, useAction, useApp, when, type Action } from "./app-context";
 import { client, cTokenAbi, money, reveal, send, short, units, type Session } from "./chain";
 import { oracleAbi, precisionAbi, precisionFactoryAbi } from "./abi";
-import { EXPLORER, FEEDS, ORACLE, PRECISION } from "./config";
+import { EXPLORER, FEEDS, ORACLE, PRECISION, PRECISIONS } from "./config";
 import { approvePublic, ensurePrivate } from "./Funds";
+import { Trade } from "./Trade";
 import {
   closeness, feedName, figure, firstRoundAt, GROUPS, latestPrice, listPrecision, loadPrecision, multiple, parseFigure, payout, reachAt, reachText, SOURCES, type Group, type Oracle, type Precision,
 } from "./precision";
@@ -17,6 +18,7 @@ const BATCH = 5n; // players scored per transaction, inside Zama's limits
 
 function status(p: Precision): string {
   if (p.stage === "Open") return `Open for ${until(p.closesAt, p.now)}`;
+  if (p.stage === "Waiting" && p.version >= 2 && p.now < p.answerAt) return `Trading for ${until(p.answerAt, p.now)}`;
   if (p.stage === "Settled") return `Answer: ${figure(p.answer!, p)}`;
   return { Waiting: "Waiting for the answer", Scoring: "Counting", Counting: "Counting", Void: "Refunded" }[p.stage];
 }
@@ -85,9 +87,9 @@ export function PrecisionPage({ address }: { address: Address }) {
       if (x.source === "Signal") return setFailed("This prediction was about an opportunity market, which this site no longer has.");
       setP(x); setFailed(null);
     });
-    client.readContract({ address: PRECISION, abi: precisionFactoryAbi, functionName: "isMarket", args: [address] }).then((ok) => {
+    Promise.all(PRECISIONS.map((f) => client.readContract({ address: f, abi: precisionFactoryAbi, functionName: "isMarket", args: [address] }))).then((ok) => {
       if (!live) return;
-      if (!ok) return setFailed("There's no prediction at this address.");
+      if (!ok.includes(true)) return setFailed("There's no prediction at this address.");
       load().catch((e) => { console.error(e); if (live) setFailed("Couldn't load this prediction. Reload to try again."); });
     }, () => live && setFailed("Couldn't reach the network. Reload to try again."));
     const timer = setInterval(() => { load().catch(() => {}); }, 20000);
@@ -114,10 +116,11 @@ export function PrecisionPage({ address }: { address: Address }) {
           {p.stage === "Settled" ? <Outcome p={p} /> : <Rules p={p} />}
           <h3>Where the answer comes from</h3>
           <Origin p={p} />
-          <p className="hint">Public: who plays, and when. Never public: anyone's number, stake or payout. Once it's counted, everyone sees the pot and how close people were on average.</p>
+          <p className="hint">Public: who plays and who tries to trade, and when. Never public: anyone's number, stake, price or payout. Once it's counted, everyone sees the pot and how close people were on average.</p>
         </div>
         <aside>
           <Play {...props} />
+          <Trade {...props} />
           <Finish {...props} />
           <Status action={action} />
         </aside>
@@ -256,7 +259,7 @@ function Play({ p, action, reload }: Props) {
         <section className="panel">
           <h3>Your prediction</h3>
           {!mine ? <button className="quiet" disabled={action.busy} onClick={() => action.run(async (step) => { step("Sign in your wallet to decrypt…"); setMine(await position()); })}>Show my prediction</button>
-            : mine.stake === 0n ? <p>It didn't count, so nothing was taken.</p> : (
+            : mine.stake === 0n ? <p>{p.stage !== "Open" && p.offers.some((o) => o.status === "Tried" && !p.positions[o.position].bought && p.positions[o.position].owner.toLowerCase() === session.account.toLowerCase()) ? "You sold it, so its payout belongs to the buyer." : "It didn't count, so nothing was taken."}</p> : (
               <table><tbody>
                 <tr><td>Your number</td><td>{figure(mine.guess, p)}</td></tr>
                 <tr><td>Your stake</td><td>{money(mine.stake)} USDC</td></tr>
@@ -302,7 +305,7 @@ function Finish({ p, action, reload }: Props) {
     for (;;) {
       const now = await loadPrecision(p.address);
       if (now.stage !== "Scoring") break;
-      step(`Scoring in private: ${now.scored} of ${now.players} players. Confirm in your wallet…`);
+      step(`Scoring in private: ${now.scored} of ${now.positions.length || now.players}. Confirm in your wallet…`);
       await call(s, "score", [BATCH]);
     }
     if ((await loadPrecision(p.address)).stage !== "Counting") return;
@@ -315,7 +318,7 @@ function Finish({ p, action, reload }: Props) {
   const due = p.now >= p.answerAt;
   const late = p.now > p.resolveBy;
   const resolver = session?.account.toLowerCase() === p.from.toLowerCase();
-  const rounds = Math.ceil((p.players - p.scored) / Number(BATCH)) + 1;
+  const rounds = Math.ceil(((p.positions.length || p.players) - p.scored) / Number(BATCH)) + 1;
   const refund = <button className="quiet" disabled={action.busy} onClick={go(async (s, step) => { step("Confirm in your wallet…"); await call(s, "refund"); })}>Refund everyone</button>;
 
   if (p.stage === "Waiting" && late) return <section className="panel"><h3>No answer came</h3><p>The deadline has passed, so anyone can release every stake.</p>{refund}</section>;
@@ -364,9 +367,9 @@ function OraclePanel({ p, o, action, go }: { p: Precision; o: Oracle; action: Ac
   const say = (v: bigint) => figure(v, p);
   const put = (fn: "propose" | "challenge" | "vote") => go(async (s, step) => {
     const v = parseFigure(text, p.decimals);
-    if (fn !== "vote") await approvePublic(s, token, ORACLE, o.bond, step);
+    if (fn !== "vote") await approvePublic(s, token, p.from, o.bond, step);
     step(`Confirm ${say(v)} in your wallet…`);
-    await send(s, ORACLE, oracleAbi, fn, fn === "vote" ? [p.address, v] : [p.address, v, proof.trim()]);
+    await send(s, p.from, oracleAbi, fn, fn === "vote" ? [p.address, v] : [p.address, v, proof.trim()]);
     setText("");
   });
   const number = <Field id="oracle-answer" label={`The number${p.unit ? `, in ${p.unit}` : ""}`}><input id="oracle-answer" inputMode="decimal" value={text} onChange={(e) => setText(e.target.value)} /></Field>;
@@ -384,7 +387,7 @@ function OraclePanel({ p, o, action, go }: { p: Precision; o: Oracle; action: Ac
     <section className="panel">
       <h3>Proposed: {say(o.value)}</h3>
       <p>Nobody challenged it in time. Anyone can make it final.</p>
-      <button disabled={action.busy} onClick={go(async (s, step) => { step("Confirm in your wallet…"); await send(s, ORACLE, oracleAbi, "finalize", [p.address]); })}>Make it final</button>
+      <button disabled={action.busy} onClick={go(async (s, step) => { step("Confirm in your wallet…"); await send(s, p.from, oracleAbi, "finalize", [p.address]); })}>Make it final</button>
     </section>
   );
   if (o.status === "Proposed") return (

@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
 const { chromium } = createRequire(import.meta.url)("playwright");
 
-export const RPC = "http://127.0.0.1:8545";
+export const RPC = process.env.RPC ?? "http://127.0.0.1:8545";
 export const SITE = process.env.SITE ?? "http://127.0.0.1:4173";
 export const SHOTS = new URL("./shots/", import.meta.url).pathname;
 mkdirSync(SHOTS, { recursive: true });

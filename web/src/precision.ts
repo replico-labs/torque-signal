@@ -1,7 +1,7 @@
 import { formatUnits, parseUnits, type Address, type Hex } from "viem";
 import { client, cTokenAbi } from "./chain";
 import { oracleAbi, precisionAbi, precisionFactoryAbi } from "./abi";
-import { FEEDS, ORACLE, PRECISION } from "./config";
+import { FEEDS, ORACLES, PRECISIONS } from "./config";
 
 export const STAGES = ["Open", "Waiting", "Scoring", "Counting", "Settled", "Void"] as const;
 /** In the contract's order. "Signal" reads an opportunity market, which this site no longer has. */
@@ -23,24 +23,29 @@ export interface Precision {
   minStake: bigint; maxStake: bigint; bonus: bigint; crowd: number; players: number; joinTimes: readonly number[];
   answer: bigint | null; reach: bigint; scored: number; staked: bigint; points: bigint; people: number; bonusWithdrawn: boolean;
   link: string | null; oracle: null | Oracle;
+  /** From version 2, predictions can be sold. Only filled in when one market is loaded on its own. */
+  version: number; positions: Position[]; offers: Offer[];
   me: null | { played: boolean; claimed: boolean; may: boolean; operator: boolean; guess: Hex; stake: Hex; points: Hex };
 }
+
+export interface Position { id: number; owner: Address; claimed: boolean; listed: boolean; bought: boolean; guess: Hex; stake: Hex; points: Hex }
+export interface Offer { id: number; position: number; buyer: Address; expiresAt: number; status: "Open" | "Tried" | "Cancelled"; deposit: Hex; paid: Hex }
 
 export interface Oracle {
   status: "None" | "Proposed" | "Disputed" | "Final" | "Expired"; proposer: Address; challenger: Address; value: bigint; counter: bigint;
   challengeBy: number; proposeBy: number; bond: bigint; council: number; threshold: number; onCouncil: boolean;
 }
 
-async function loadOracle(market: Address, resolveBy: number, account?: Address): Promise<Oracle> {
+async function loadOracle(at: Address, market: Address, resolveBy: number, account?: Address): Promise<Oracle> {
   const read = <T,>(functionName: string, args: readonly unknown[] = []) =>
-    client.readContract({ address: ORACLE, abi: oracleAbi, functionName, args } as never) as Promise<T>;
-  const [[status, proposer, challenger, value, counter, at], window, councilTime, bond, council, threshold] = await Promise.all([
+    client.readContract({ address: at, abi: oracleAbi, functionName, args } as never) as Promise<T>;
+  const [[status, proposer, challenger, value, counter, since], window, councilTime, bond, council, threshold] = await Promise.all([
     read<[number, Address, Address, bigint, bigint, number]>("answers", [market]), read<number>("window"), read<number>("councilTime"),
     read<bigint>("bond"), read<Address[]>("council"), read<bigint>("threshold"),
   ]);
   return {
     status: (["None", "Proposed", "Disputed", "Final", "Expired"] as const)[status], proposer, challenger, value, counter,
-    challengeBy: at + window, proposeBy: resolveBy - window - councilTime, bond, council: council.length, threshold: Number(threshold),
+    challengeBy: since + window, proposeBy: resolveBy - window - councilTime, bond, council: council.length, threshold: Number(threshold),
     onCouncil: council.some((c) => c.toLowerCase() === account?.toLowerCase()),
   };
 }
@@ -50,10 +55,10 @@ interface RawConfig {
   closesAt: number; answerAt: number; resolveBy: number; relative: boolean; cutoff: bigint; minStake: bigint; maxStake: bigint; bonus: bigint; crowd: number;
 }
 
-export async function loadPrecision(address: Address, token?: Address, account?: Address): Promise<Precision> {
+export async function loadPrecision(address: Address, token?: Address, account?: Address, whole = true): Promise<Precision> {
   const read = <T,>(functionName: string, args: readonly unknown[] = []) =>
     client.readContract({ address, abi: precisionAbi, functionName, args } as never) as Promise<T>;
-  const [c, creator, stage, openedAt, joinTimes, answered, answer, reach, scored, staked, points, people, bonusWithdrawn, me, block] = await Promise.all([
+  const [c, creator, stage, openedAt, joinTimes, answered, answer, reach, scored, staked, points, people, bonusWithdrawn, me, block, version] = await Promise.all([
     read<RawConfig>("config"), read<Address>("creator"), read<number>("phase"), read<number>("openedAt"), read<number[]>("joinTimes"),
     read<boolean>("answered"), read<bigint>("answer"), read<bigint>("reach"), read<bigint>("scored"), read<bigint>("finalStaked"),
     read<bigint>("finalPoints"), read<number>("finalPeople"), read<boolean>("bonusWithdrawn"),
@@ -62,8 +67,13 @@ export async function loadPrecision(address: Address, token?: Address, account?:
       client.readContract({ address: token, abi: cTokenAbi, functionName: "isOperator", args: [account, address] }),
       read<[Hex, Hex, Hex]>("positionOf", [account]),
     ]) : null,
-    client.getBlock(),
+    client.getBlock(), read<bigint>("VERSION").then(Number),
   ]);
+  const [held, offered] = whole && version >= 2
+    ? await Promise.all([read<Omit<Position, "id">[]>("positions"), read<(Omit<Offer, "id" | "status"> & { status: number })[]>("offers")]) : [[], []];
+  const positions = held.map((x, id) => ({ ...x, id }));
+  // A wallet that only bought hasn't made a prediction of its own.
+  const made = (who: Address) => positions.some((x) => !x.bought && x.owner.toLowerCase() === who.toLowerCase());
   let title = c.metadata, details = "", link: string | null = null, group = groupOf({}, SOURCES[c.source] === "Feed");
   try {
     const j = JSON.parse(c.metadata);
@@ -71,18 +81,23 @@ export async function loadPrecision(address: Address, token?: Address, account?:
     group = groupOf(j ?? {}, SOURCES[c.source] === "Feed");
     if (typeof j?.link === "string" && URL.canParse(j.link) && new URL(j.link).protocol === "https:") link = j.link;
   } catch { /* plain text */ }
-  const oracle = SOURCES[c.source] === "Named" && ORACLE && c.from.toLowerCase() === ORACLE.toLowerCase() ? await loadOracle(address, c.resolveBy, account) : null;
+  const oracle = SOURCES[c.source] === "Named" && ORACLES.some((o) => o.toLowerCase() === c.from.toLowerCase()) ? await loadOracle(c.from, address, c.resolveBy, account) : null;
   return {
     address, ...c, group, title, details, link, oracle, creator, stage: STAGES[stage], source: SOURCES[c.source], openedAt, joinTimes, players: joinTimes.length,
     answer: answered ? answer : null, reach, scored: Number(scored), staked, points, people, bonusWithdrawn, now: Number(block.timestamp),
-    me: me && { played: me[0], claimed: me[1], may: me[2], operator: me[3], guess: me[4][0], stake: me[4][1], points: me[4][2] },
+    version, positions, offers: offered.map((o, id) => ({ ...o, id, status: (["Open", "Tried", "Cancelled"] as const)[o.status] })),
+    me: me && { played: version >= 2 ? made(account!) : me[0], claimed: me[1], may: me[2], operator: me[3], guess: me[4][0], stake: me[4][1], points: me[4][2] },
   };
 }
 
 /** Open ones first, soonest to close at the top; then the rest, newest first. Finished ones nobody played are left out. */
 export async function listPrecision(limit = 200): Promise<Precision[]> {
-  const page = await client.readContract({ address: PRECISION, abi: precisionFactoryAbi, functionName: "getMarkets", args: [0n, BigInt(limit)] });
-  const all = (await Promise.all(page.map((a) => loadPrecision(a)))).filter((p) => p.source !== "Signal");
+  const load = async (factory: Address) => {
+    const page = await client.readContract({ address: factory, abi: precisionFactoryAbi, functionName: "getMarkets", args: [0n, BigInt(limit)] });
+    return (await Promise.all(page.map((a) => loadPrecision(a, undefined, undefined, false)))).filter((p) => p.source !== "Signal");
+  };
+  const [latest, ...before] = await Promise.all(PRECISIONS.map(load));
+  const all = [...latest, ...before.flat().filter((p) => p.players > 0)];
   const open = all.filter((p) => p.stage === "Open").sort((a, b) => a.closesAt - b.closesAt);
   return [...open, ...all.filter((p) => p.stage !== "Open" && p.players > 0)];
 }

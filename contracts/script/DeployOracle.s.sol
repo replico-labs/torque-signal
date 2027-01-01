@@ -11,7 +11,7 @@ import {AnswerOracle} from "../src/AnswerOracle.sol";
 ///         COUNCIL=0x…,0x…,0x… THRESHOLD=2 forge script script/DeployOracle.s.sol \
 ///           --rpc-url bnb_smart_chain_testnet --private-key $PRIVATE_KEY --broadcast
 contract DeployOracle is Script {
-    address internal constant LIVE = 0xda937cF2767e7C85839943679f5035308845cb11;
+    address internal constant LIVE = 0x8c6E29b03f6b361Fc72f0a7A6cC12398905E974F;
 
     function run() external returns (AnswerOracle oracle) {
         address factory = vm.envOr("PRECISION", LIVE);

@@ -201,7 +201,7 @@ const BIG = {
   Arsenal: 3, Liverpool: 3, "Man City": 3, "Man United": 3, Chelsea: 3, Tottenham: 2, Newcastle: 1, "Aston Villa": 1,
   "Real Madrid": 4, Barcelona: 4, "Ath Madrid": 2, Inter: 3, Milan: 3, Juventus: 3, Napoli: 2, Roma: 1, "Bayern Munich": 4, Dortmund: 3, Leverkusen: 2,
 };
-const NAMES = { "Man United": "Manchester United", "Man City": "Manchester City", "Ath Madrid": "Atlético Madrid", "Ath Bilbao": "Athletic Bilbao", "Nott'm Forest": "Nottingham Forest", "M'gladbach": "Mönchengladbach", "Ein Frankfurt": "Eintracht Frankfurt", "La Coruna": "Deportivo La Coruña", Milan: "AC Milan", Inter: "Inter Milan" };
+const NAMES = { "Man United": "Manchester United", "Man City": "Manchester City", "Ath Madrid": "Atlético Madrid", "Ath Bilbao": "Athletic Bilbao", "Nott'm Forest": "Nottingham Forest", "M'gladbach": "Mönchengladbach", "Ein Frankfurt": "Eintracht Frankfurt", "La Coruna": "Deportivo La Coruña", Espanol: "Espanyol", Sociedad: "Real Sociedad", Vallecano: "Rayo Vallecano", Milan: "AC Milan", Inter: "Inter Milan" };
 const club = (n) => NAMES[n] ?? n;
 
 async function table(url) {

@@ -10,9 +10,9 @@ Built on [Zama Protocol](https://www.zama.org) (FHEVM) for BNB Smart Chain testn
 
 | | Address |
 |---|---|
-| Factory | [`0xda937cF2767e7C85839943679f5035308845cb11`](https://testnet.bscscan.com/address/0xda937cF2767e7C85839943679f5035308845cb11) |
-| Market implementation | [`0x63dEbb979350C582cbb60DCC2aD9f67fc24c59E2`](https://testnet.bscscan.com/address/0x63dEbb979350C582cbb60DCC2aD9f67fc24c59E2) |
-| Answer oracle | [`0x3c877cea51a666b24C4AB09fe136eDf405D71010`](https://testnet.bscscan.com/address/0x3c877cea51a666b24C4AB09fe136eDf405D71010) |
+| Factory | [`0x8c6E29b03f6b361Fc72f0a7A6cC12398905E974F`](https://testnet.bscscan.com/address/0x8c6E29b03f6b361Fc72f0a7A6cC12398905E974F) |
+| Market implementation | [`0xE413D22e8907E41554fb8DcE34028B77De2B4d9B`](https://testnet.bscscan.com/address/0xE413D22e8907E41554fb8DcE34028B77De2B4d9B) |
+| Answer oracle | [`0xc727aF686a1721346E2715bf147D8777668E2433`](https://testnet.bscscan.com/address/0xc727aF686a1721346E2715bf147D8777668E2433) |
 | cUSDC (Zama's cUSDCMock) | [`0xbD875FBC6048461f703691793049Da082CeF9e78`](https://testnet.bscscan.com/address/0xbD875FBC6048461f703691793049Da082CeF9e78) |
 
 ## Why it has to be private
@@ -56,6 +56,17 @@ For example, with a cutoff of 10 points, an answer of 75% and 40 USDC added by t
 
 A wallet that played can't propose or vote, and nobody votes on their own dispute. The council's members are fixed when the oracle is deployed, and more than half must agree. **On testnet it's a single wallet of ours for now**, so disputes are only as neutral as we are.
 
+### Sealed trading
+
+Between the close of predictions and the time the answer is taken, a player can sell their prediction to someone who can't see it. By then nobody can enter any more, so a number can't be copied.
+
+1. The seller lists it with an encrypted lowest price, for each USDC staked.
+2. A buyer makes an encrypted offer: their highest price, the range of numbers they'd take, and a deposit.
+3. The seller picks an offer to try. Under encryption, the contract checks that the number is in the range, the buyer's price covers the seller's, and the deposit covers the cost.
+4. If all three hold, the stake moves to the buyer at the price halfway between the two. If not, the deposit goes back and the seller keeps the prediction.
+
+The same transfers happen either way, one of them possibly of nothing, so the contract and everyone watching can't tell whether it matched. Each offer can be tried once, and only by the seller, so nobody can search for a number on their own. Example: an ask of 1.15 meets a bid of 1.30 at 1.225, so a stake of 100 sells for 122.50.
+
 ### The bot
 
 `web/bot/run.mjs` keeps predictions going. It opens the next one for everything listed in `web/bot/sources.mjs`, proposes answers from the source, challenges proposals that don't match it, and finishes the counting. It keeps no files, so it can stop and carry on anywhere.
@@ -79,7 +90,7 @@ cd web && node bot/run.mjs --check
 
 That reads every source without a wallet. `--dry` shows what it would do. With `BOT_KEY` set it does one round, and `--every=15` repeats every 15 minutes.
 
-`.github/workflows/bot.yml` runs it every half hour on GitHub. To turn it on, add a repository secret `BOT_KEY` (the key of a new wallet holding only a little test BNB) and a repository variable `BOT` set to `on`. Do this in one repository only. Opening a prediction costs about 0.00007 BNB. The whole list is roughly 70 to 100 predictions a week, so plan for about 0.02 test BNB a week with settling. When it runs low, the bot stops opening and keeps the rest for paying out. GitHub pauses schedules after 60 days without a commit.
+`.github/workflows/bot.yml` runs it on GitHub. It asks for every half hour, but GitHub often starts it only every few hours, so each run stays for 80 minutes, enough to propose an answer and make it final. To turn it on, add a repository secret `BOT_KEY` (the key of a new wallet holding only a little test BNB) and a repository variable `BOT` set to `on`. Do this in one repository only. Opening a prediction costs about 0.00007 BNB. The whole list is roughly 70 to 100 predictions a week, so plan for about 0.02 test BNB a week with settling. When it runs low, the bot stops opening and keeps the rest for paying out. GitHub pauses schedules after 60 days without a commit.
 
 To measure something else, add an entry to `sources.mjs`. Use sources that keep their history, so anyone can check the answer later.
 
@@ -109,6 +120,9 @@ The access rules are enforced by Zama's on-chain access control list, not by thi
 ## Known limits
 
 - **A named wallet can lie** or stay silent. Silence means refunds; a lie doesn't.
+- **A trade that matches tells each side the other's price,** because they meet halfway. Who tried to trade with whom is public, and what a seller does next can hint at whether it worked.
+- **Buyers take a risk they can't fully see.** The pot and everyone else's numbers are hidden too. If the prediction is called off, a buyer gets the stake back, not the price they paid.
+- **News can arrive while trading is open,** during a match for example. A short-lived offer limits what a seller can do with it.
 - **The open oracle needs someone watching.** A wrong answer nobody challenges within the hour becomes final. The bot watches only the predictions it opened.
 - **A council can be wrong, slow or biased.** Someone about to lose could also raise a dispute hoping the council won't decide in time, which would refund everyone.
 - **The oracle can't link wallets.** Someone can play from one and propose or vote from another.
@@ -132,7 +146,7 @@ cd ../web && npm install && npm run e2e
 
 The second command starts a local chain with Zama's cleartext test stack, which simulates the encryption, and plays whole predictions through the website in a real browser. `SERVE=1 npm run e2e` leaves the local site running instead.
 
-`web/e2e/predict-live.mjs` plays one on the real testnet with real encryption: it settles by a live Chainlink price, then decrypts every payout and compares it with the formula.
+`TEST=trade npm run e2e` does the same for sealed trading, and `web/e2e/trade-live.mjs` makes a trade on the real testnet. `web/e2e/predict-live.mjs` plays one on the real testnet with real encryption: it settles by a live Chainlink price, then decrypts every payout and compares it with the formula.
 
 ## Deploy
 
@@ -175,6 +189,6 @@ Torque Signal began as private opportunity markets: a sponsor asks a question, p
 - `contracts/src/PrecisionMarketFactory.sol`: opens them and lists them
 - `contracts/src/AnswerOracle.sol`: proposals, challenges and the council
 - `contracts/src/OpportunityMarketV2.sol`, `MarketAnalytics.sol`, `MarketBase.sol`, `OpportunityMarketV2Factory.sol`: the earlier opportunity markets
-- `contracts/test`: 81 tests, 31 of them for predictions and the oracle
+- `contracts/test`: 90 tests, 40 of them for predictions, trading and the oracle
 - `web/bot`: the bot and what it measures
 - `web/src`: the website (React, viem, Zama SDK)

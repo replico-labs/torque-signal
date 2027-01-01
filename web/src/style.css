@@ -75,6 +75,9 @@ legend { padding: 0 10px 0 0; }
 .views .cipher { font: 500 17px/1.4 var(--mono); }
 .cipher { font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; }
 
+.offer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.offer button { margin: 0; }
+
 .groups { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
 .groups button { background: none; color: var(--soft); border: 1px solid var(--line); min-height: 44px; padding: 0 16px; font-weight: 500; }
 .groups button:hover { color: var(--ink); border-color: var(--soft); }

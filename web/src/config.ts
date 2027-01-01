@@ -17,6 +17,10 @@ export const fheChain = { ...(LOCAL ? localStack : bscFhe), network: RPC };
 export const PRECISION = (import.meta.env.VITE_PRECISION || "") as Address;
 /** Where anyone can propose or challenge an answer. Without it, only named wallets answer. */
 export const ORACLE = (import.meta.env.VITE_ORACLE || "") as Address;
+/** Factories and oracles from before, so that what was played there can still be settled. */
+const list = (v?: string) => (v ? v.split(",") : []) as Address[];
+export const PRECISIONS = [PRECISION, ...list(import.meta.env.VITE_PRECISION_BEFORE)];
+export const ORACLES = [ORACLE, ...list(import.meta.env.VITE_ORACLE_BEFORE)].filter(Boolean);
 /** Chainlink price feeds on BNB Smart Chain testnet. Any other feed is shown as unknown. */
 export const FEEDS: readonly { name: string; address: Address; decimals: number }[] = LOCAL ? [] : [
   { name: "BNB / USD", address: "0x2514895c72f50D8bd4B4F9b1110F0D6bD2c97526", decimals: 2 },

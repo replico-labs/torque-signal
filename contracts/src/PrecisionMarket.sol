@@ -44,17 +44,29 @@ interface IFeed {
 ///           anyone can submit and the contract checks.
 ///         - Named: a wallet everyone can see posts it. Players trust it.
 ///
+///         SEALED TRADING. Between the close and `answerAt`, a prediction can
+///         be sold. The seller's price, the buyer's price and the range the
+///         buyer wants are all encrypted, and the contract compares them without
+///         learning whether they matched. See accept().
+///
 ///         WHO CAN READ WHAT
 ///         - A player: their own prediction, stake and points.
 ///         - Everyone, once scored: how many played, the pot and the sum of
 ///           points, and only if at least `crowd` players took part.
-///         - Nobody, ever: anyone else's prediction, stake or payout.
+///         - A buyer, if a trade goes through: the prediction they bought.
+///         - Nobody else, ever: anyone's prediction, stake, price or payout.
+///         - Everyone: who lists, who offers, and who tried to trade with whom.
 ///
 ///         LIMITS, STATED PLAINLY
 ///         - An opportunity market's crowd can move its own totals, and its
 ///           stakes are refundable. Its sponsor and the wallets that backed it
 ///           or were invited can't play here, but a second wallet can.
 ///           Low stake limits make that less worthwhile; nothing prevents it.
+///         - A trade that goes through tells each side the other's price, since
+///           they meet in the middle. What a seller does next can also hint at
+///           whether it did.
+///         - Buying doesn't insure anything: if the market is called off, the
+///           buyer gets the stake back, not the price paid.
 ///         - A price can be pushed around `answerAt`, easily for thin tokens.
 ///         - Unaudited.
 ///
@@ -83,6 +95,36 @@ contract PrecisionMarket {
         Void // stakes and bonus returned
     }
 
+    enum OfferStatus {
+        Open, // the deposit is held here
+        Tried, // accepted by the seller; only the two sides know if it matched
+        Cancelled
+    }
+
+    struct Position {
+        address owner;
+        bool claimed;
+        bool listed;
+        bool bought; // or tried to, which looks the same
+        euint64 guess;
+        euint64 stake;
+        euint64 points;
+        euint64 ask;
+    }
+
+    /// @dev Prices are per staked unit, where PAR means the stake itself.
+    struct Offer {
+        uint32 position;
+        address buyer;
+        uint40 expiresAt;
+        OfferStatus status;
+        euint64 bid;
+        euint64 low;
+        euint64 high;
+        euint64 deposit;
+        euint64 paid;
+    }
+
     struct Config {
         string metadata; // title and details
         string unit; // "%", "USD"
@@ -102,7 +144,7 @@ contract PrecisionMarket {
         uint16 crowd; // fewer players than this: refunds, and nothing revealed
     }
 
-    uint256 public constant VERSION = 1;
+    uint256 public constant VERSION = 2;
     uint256 public constant MIN_CROWD = 3;
     /// @notice With the limits below, keeps the sum of points inside 64 bits.
     uint256 public constant MAX_PLAYERS = 1000;
@@ -113,6 +155,12 @@ contract PrecisionMarket {
     /// @notice A perfect prediction's closeness.
     uint64 public constant PERFECT = 10_000;
     uint256 internal constant BPS = 10_000;
+    /// @notice A price of 1.00 per staked unit.
+    uint64 public constant PAR = 10_000;
+    /// @notice Offers above this (400 times the stake) count as this.
+    uint64 public constant MAX_PRICE = 400 * PAR;
+    /// @notice Every attempted trade adds a prediction to score.
+    uint256 public constant MAX_POSITIONS = 2000;
     /// @dev An option needs this many backers before conviction means anything.
     uint256 internal constant MIN_CONVICTION = 3;
     /// @notice If scoring or decryption still hasn't finished this long after
@@ -129,17 +177,15 @@ contract PrecisionMarket {
     uint40 public openedAt;
     Config internal _config;
 
-    /// @notice Wallets that called predict(), including any whose entry was
-    ///         refused under encryption.
-    address[] public players;
+    /// @notice Wallets that predicted or tried to buy, including any whose entry
+    ///         was refused under encryption.
     mapping(address => bool) public hasPlayed;
+    /// @dev One per wallet that called predict().
     uint40[] internal _joinedAt;
-    mapping(address => bool) public claimed;
-
-    // Encrypted, per player.
-    mapping(address => euint64) internal _guess;
-    mapping(address => euint64) internal _stake;
-    mapping(address => euint64) internal _points;
+    Position[] internal _positions;
+    Offer[] internal _offers;
+    /// @dev Index + 1 of the prediction a wallet made itself.
+    mapping(address => uint256) internal _own;
 
     // Encrypted, over all players.
     euint32 internal _people;
@@ -149,7 +195,7 @@ contract PrecisionMarket {
     uint64 public answer;
     /// @notice The distance that earns nothing, in the answer's own units.
     uint64 public reach;
-    /// @notice Players scored so far, in `players` order.
+    /// @notice Predictions scored so far, in order.
     uint256 public scored;
     bytes32[] internal _handles;
 
@@ -166,6 +212,11 @@ contract PrecisionMarket {
     event Voided();
     event Paid(address indexed player);
     event BonusWithdrawn(uint64 amount);
+    event Listed(uint256 indexed position, address indexed seller);
+    event Unlisted(uint256 indexed position);
+    event Offered(uint256 indexed offer, uint256 indexed position, address indexed buyer);
+    event OfferCancelled(uint256 indexed offer);
+    event Tried(uint256 indexed offer, uint256 indexed position, uint256 newPosition);
 
     error AlreadyInitialized();
     error BadConfig();
@@ -182,6 +233,10 @@ contract PrecisionMarket {
     error BadAnswer();
     error BadResults();
     error NothingToClaim();
+    error NotYours();
+    error NotListed();
+    error NotTrading();
+    error OfferGone();
 
     constructor() {
         _initialized = true; // only clones are ever used as markets
@@ -233,7 +288,7 @@ contract PrecisionMarket {
         if (settled) return Phase.Settled;
         if (block.timestamp < _config.closesAt) return Phase.Open;
         if (!answered) return Phase.Waiting;
-        return scored < players.length ? Phase.Scoring : Phase.Counting;
+        return scored < _positions.length ? Phase.Scoring : Phase.Counting;
     }
 
     modifier inPhase(Phase p) {
@@ -263,19 +318,23 @@ contract PrecisionMarket {
         inPhase(Phase.Open)
     {
         if (!mayPlay(msg.sender)) revert CannotPlay();
-        bool again = hasPlayed[msg.sender];
+        uint256 own = _own[msg.sender];
+        bool again = own != 0;
         if (!again) {
-            if (players.length >= MAX_PLAYERS) revert Full();
+            if (_joinedAt.length >= MAX_PLAYERS) revert Full();
             hasPlayed[msg.sender] = true;
-            players.push(msg.sender);
             _joinedAt.push(uint40(block.timestamp));
+            _positions.push().owner = msg.sender;
+            own = _positions.length;
+            _own[msg.sender] = own;
         }
+        Position storage mine = _positions[own - 1];
 
         euint64 guess = FHE.fromExternal(guessInput, proof);
         euint64 amount = FHE.fromExternal(amountInput, proof);
         ebool valid = FHE.and(FHE.ge(amount, _config.minStake), FHE.le(amount, _config.maxStake));
         valid = FHE.and(valid, FHE.lt(guess, MAX_VALUE));
-        if (again) valid = FHE.and(valid, FHE.eq(_stake[msg.sender], uint64(0)));
+        if (again) valid = FHE.and(valid, FHE.eq(mine.stake, uint64(0)));
         amount = FHE.select(valid, amount, FHE.asEuint64(0));
 
         // Moves `amount`, or nothing at all if the balance is short.
@@ -285,11 +344,11 @@ contract PrecisionMarket {
 
         euint64 stake = moved;
         if (again) {
-            stake = FHE.add(_stake[msg.sender], moved);
-            guess = FHE.select(funded, guess, _guess[msg.sender]);
+            stake = FHE.add(mine.stake, moved);
+            guess = FHE.select(funded, guess, mine.guess);
         }
-        _stake[msg.sender] = FHE.allow(FHE.allowThis(stake), msg.sender);
-        _guess[msg.sender] = FHE.allow(FHE.allowThis(guess), msg.sender);
+        mine.stake = FHE.allow(FHE.allowThis(stake), msg.sender);
+        mine.guess = FHE.allow(FHE.allowThis(guess), msg.sender);
         _staked = FHE.allowThis(FHE.add(_staked, moved));
         _people = FHE.allowThis(FHE.add(_people, FHE.asEuint32(funded)));
         emit Predicted(msg.sender);
@@ -350,7 +409,7 @@ contract PrecisionMarket {
 
     function _answer(uint256 value) internal {
         if (value >= MAX_VALUE) revert BadAnswer();
-        if (players.length < _config.crowd) return _void();
+        if (_joinedAt.length < _config.crowd) return _void();
         uint256 r = _config.relative ? (value * _config.cutoff) / BPS : _config.cutoff;
         answered = true;
         answer = uint64(value);
@@ -362,23 +421,23 @@ contract PrecisionMarket {
                                SETTLEMENT
     //////////////////////////////////////////////////////////////*/
 
-    /// @notice Works out the next `count` players' points under encryption.
-    ///         Anyone can call it, as often as needed. After the last player the
+    /// @notice Works out the next `count` predictions' points under encryption.
+    ///         Anyone can call it, as often as needed. After the last one the
     ///         totals are released for decryption.
     function score(uint256 count) external inPhase(Phase.Scoring) {
-        uint256 n = players.length;
+        uint256 n = _positions.length;
         uint256 at = scored;
         uint256 end = count < n - at ? at + count : n;
         euint64 sum = _pointSum;
         for (; at < end; ++at) {
-            address who = players[at];
-            euint64 guess = _guess[who];
+            Position storage q = _positions[at];
+            euint64 guess = q.guess;
             euint64 off = FHE.sub(FHE.max(guess, answer), FHE.min(guess, answer));
             euint64 left = FHE.sub(reach, FHE.min(off, reach));
             // left <= reach < 2^50, so this stays inside 64 bits.
             euint64 closeness = FHE.div(FHE.mul(left, PERFECT), reach);
-            euint64 points = FHE.mul(_stake[who], closeness);
-            _points[who] = FHE.allow(FHE.allowThis(points), who);
+            euint64 points = FHE.mul(q.stake, closeness);
+            q.points = FHE.allow(FHE.allowThis(points), q.owner);
             sum = FHE.add(sum, points);
         }
         _pointSum = FHE.allowThis(sum);
@@ -422,18 +481,26 @@ contract PrecisionMarket {
 
     /// @notice Pays the caller as one encrypted amount, so a win and a loss look
     ///         the same from outside. Rounds down by at most one unit.
+    ///         This is for the prediction the caller made; see claimPosition()
+    ///         for one they bought.
     function claim() external {
+        uint256 own = _own[msg.sender];
+        if (own == 0) revert NothingToClaim();
+        claimPosition(own - 1);
+    }
+
+    function claimPosition(uint256 id) public {
         Phase p = phase();
         if (p != Phase.Settled && p != Phase.Void) revert WrongPhase();
-        if (!hasPlayed[msg.sender] || claimed[msg.sender]) revert NothingToClaim();
-        claimed[msg.sender] = true;
-        euint64 amount = _stake[msg.sender];
+        Position storage q = _position(id);
+        if (q.claimed) revert NothingToClaim();
+        q.claimed = true;
+        euint64 amount = q.stake;
         if (p == Phase.Settled) {
             // points x rate <= pot x 2^64, because these points are in the sum.
-            amount = FHE.asEuint64(FHE.shr(FHE.mul(FHE.asEuint128(_points[msg.sender]), _rate), uint8(64)));
+            amount = FHE.asEuint64(FHE.shr(FHE.mul(FHE.asEuint128(q.points), _rate), uint8(64)));
         }
-        FHE.allowTransient(amount, address(token));
-        token.confidentialTransfer(msg.sender, amount);
+        _pay(msg.sender, amount);
         emit Paid(msg.sender);
     }
 
@@ -442,15 +509,142 @@ contract PrecisionMarket {
         if (msg.sender != creator) revert OnlyCreator();
         if (bonusWithdrawn || _config.bonus == 0) revert NothingToClaim();
         bonusWithdrawn = true;
-        euint64 amount = FHE.asEuint64(_config.bonus);
-        FHE.allowTransient(amount, address(token));
-        token.confidentialTransfer(msg.sender, amount);
+        _pay(msg.sender, FHE.asEuint64(_config.bonus));
         emit BonusWithdrawn(_config.bonus);
     }
 
     function _void() internal {
         voided = true;
         emit Voided();
+    }
+
+    function _pay(address to, euint64 amount) internal {
+        FHE.allowTransient(amount, address(token));
+        token.confidentialTransfer(to, amount);
+    }
+
+    /// @dev One the caller holds.
+    function _position(uint256 id) internal view returns (Position storage q) {
+        q = _positions[id];
+        if (q.owner != msg.sender) revert NotYours();
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                             SEALED TRADING
+    //////////////////////////////////////////////////////////////*/
+
+    /// @notice From the close, when nobody can copy a prediction any more, until
+    ///         the answer is taken.
+    function trading() public view returns (bool) {
+        return phase() == Phase.Waiting && block.timestamp < _config.answerAt;
+    }
+
+    modifier whileTrading() {
+        if (!trading()) revert NotTrading();
+        _;
+    }
+
+    /// @notice Puts one of the caller's predictions up for sale, at an encrypted
+    ///         lowest price per staked unit. Calling it again changes the price.
+    function list(uint256 id, externalEuint64 askInput, bytes calldata proof) external whileTrading {
+        Position storage q = _position(id);
+        q.ask = FHE.allowThis(FHE.fromExternal(askInput, proof));
+        q.listed = true;
+        emit Listed(id, msg.sender);
+    }
+
+    function unlist(uint256 id) external {
+        _position(id).listed = false;
+        emit Unlisted(id);
+    }
+
+    /// @notice Offers to buy a listed prediction, sight unseen. Encrypted: the
+    ///         highest price per staked unit, the lowest and highest number the
+    ///         buyer would accept, and the deposit. The caller must first make
+    ///         this market an operator on the confidential token. A deposit above
+    ///         their balance counts as nothing.
+    function offer(uint256 id, externalEuint64[4] calldata input, bytes calldata proof, uint40 expiresAt)
+        external
+        whileTrading
+        returns (uint256 made)
+    {
+        if (!_positions[id].listed) revert NotListed();
+        if (_positions[id].owner == msg.sender || !mayPlay(msg.sender)) revert CannotPlay();
+        if (expiresAt <= block.timestamp) revert TooLate();
+        euint64 deposit = FHE.fromExternal(input[3], proof);
+        FHE.allowTransient(deposit, address(token));
+        deposit = token.confidentialTransferFrom(msg.sender, address(this), deposit);
+
+        made = _offers.length;
+        Offer storage o = _offers.push();
+        o.position = uint32(id);
+        o.buyer = msg.sender;
+        o.expiresAt = expiresAt;
+        o.bid = FHE.allowThis(FHE.min(FHE.fromExternal(input[0], proof), MAX_PRICE));
+        o.low = FHE.allowThis(FHE.fromExternal(input[1], proof));
+        o.high = FHE.allowThis(FHE.fromExternal(input[2], proof));
+        o.deposit = FHE.allow(FHE.allowThis(deposit), msg.sender);
+        emit Offered(made, id, msg.sender);
+    }
+
+    /// @notice Takes back the deposit of an offer that wasn't tried, at any time.
+    function cancelOffer(uint256 i) external {
+        Offer storage o = _offers[i];
+        if (o.buyer != msg.sender) revert NotYours();
+        if (o.status != OfferStatus.Open) revert OfferGone();
+        o.status = OfferStatus.Cancelled;
+        _pay(msg.sender, o.deposit);
+        emit OfferCancelled(i);
+    }
+
+    /// @notice The seller tries one offer. It matches if the prediction is inside
+    ///         the buyer's range, the buyer's price covers the seller's, and the
+    ///         deposit covers the cost. Then the whole stake moves to a new
+    ///         prediction of the buyer's, at the price halfway between the two.
+    ///
+    ///         Either way the same things happen in the same order: a new
+    ///         prediction appears, the seller is paid, the buyer is given change.
+    ///         If it didn't match, those are an empty one, nothing, and the whole
+    ///         deposit. Only the two sides can tell, by decrypting what's theirs.
+    ///         Each offer can be tried once, so nobody can search for a number
+    ///         without the seller taking part every time.
+    function accept(uint256 i) external whileTrading {
+        Offer storage o = _offers[i];
+        Position storage q = _position(o.position);
+        if (!q.listed) revert NotListed();
+        if (o.status != OfferStatus.Open || block.timestamp >= o.expiresAt) revert OfferGone();
+        if (_positions.length >= MAX_POSITIONS) revert Full();
+        o.status = OfferStatus.Tried;
+
+        (ebool ok, euint64 cost) = _matches(q, o);
+        euint64 nothing = FHE.asEuint64(0);
+        euint64 paid = FHE.select(ok, cost, nothing);
+        euint64 sold = FHE.select(ok, q.stake, nothing);
+        q.stake = FHE.allow(FHE.allowThis(FHE.sub(q.stake, sold)), msg.sender);
+
+        address buyer = o.buyer;
+        hasPlayed[buyer] = true;
+        emit Tried(i, o.position, _positions.length);
+        Position storage b = _positions.push();
+        b.owner = buyer;
+        b.bought = true;
+        b.guess = FHE.allow(FHE.allowThis(FHE.select(ok, q.guess, nothing)), buyer);
+        b.stake = FHE.allow(FHE.allowThis(sold), buyer);
+        o.paid = FHE.allow(FHE.allow(FHE.allowThis(paid), msg.sender), buyer);
+
+        _pay(msg.sender, paid);
+        _pay(buyer, FHE.sub(o.deposit, paid));
+    }
+
+    function _matches(Position storage q, Offer storage o) internal returns (ebool ok, euint64 cost) {
+        euint64 bid = o.bid;
+        // bid <= MAX_PRICE < 2^22 and a stake is at most 2^40, so this stays
+        // inside 64 bits. An ask above the bid is replaced by it, and then fails.
+        euint64 price = FHE.shr(FHE.add(bid, FHE.min(q.ask, bid)), uint8(1));
+        cost = FHE.div(FHE.mul(q.stake, price), PAR);
+        ok = FHE.and(FHE.ge(bid, q.ask), FHE.le(cost, o.deposit));
+        ok = FHE.and(ok, FHE.and(FHE.ge(q.guess, o.low), FHE.le(q.guess, o.high)));
+        ok = FHE.and(ok, FHE.gt(q.stake, uint64(0)));
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -462,10 +656,10 @@ contract PrecisionMarket {
     }
 
     function playerCount() external view returns (uint256) {
-        return players.length;
+        return _joinedAt.length;
     }
 
-    /// @notice When each wallet first called predict(), in `players` order.
+    /// @notice When each wallet first called predict(), in the order they joined.
     function joinTimes() external view returns (uint40[] memory) {
         return _joinedAt;
     }
@@ -475,9 +669,27 @@ contract PrecisionMarket {
         return _handles;
     }
 
-    /// @notice Encrypted; only this player can decrypt them. `points` is empty
-    ///         until they've been scored.
+    /// @notice The prediction this wallet made itself. Encrypted; only they can
+    ///         decrypt it. `points` is empty until it's been scored.
     function positionOf(address who) external view returns (euint64 guess, euint64 stake, euint64 points) {
-        return (_guess[who], _stake[who], _points[who]);
+        uint256 own = _own[who];
+        if (own == 0) return (guess, stake, points);
+        Position storage q = _positions[own - 1];
+        return (q.guess, q.stake, q.points);
+    }
+
+    function claimed(address who) external view returns (bool) {
+        uint256 own = _own[who];
+        return own != 0 && _positions[own - 1].claimed;
+    }
+
+    /// @notice Every prediction, made or bought. Numbers, stakes and prices are
+    ///         handles that only their owner can decrypt.
+    function positions() external view returns (Position[] memory) {
+        return _positions;
+    }
+
+    function offers() external view returns (Offer[] memory) {
+        return _offers;
     }
 }
