@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { isAddress, parseEventLogs, zeroAddress, type Address, type Hex } from "viem";
 import { Field, Status, until, useAction, useApp, when, type Action } from "./app-context";
-import { client, cTokenAbi, money, reveal, send, short, units, type Session } from "./chain";
+import { client, money, send, short, units, type Session } from "./chain";
 import { oracleAbi, precisionAbi, precisionFactoryAbi } from "./abi";
 import { EXPLORER, FEEDS, ORACLE, PRECISION, PRECISIONS } from "./config";
-import { approvePublic, ensurePrivate } from "./Funds";
+import { approvePublic } from "./Funds";
 import { Trade } from "./Trade";
 import {
-  closeness, feedName, figure, firstRoundAt, GROUPS, latestPrice, listPrecision, loadPrecision, multiple, parseFigure, payout, reachAt, reachText, SOURCES, type Group, type Oracle, type Precision,
+  feedName, figure, firstRoundAt, GROUPS, latestPrice, listPrecision, loadPrecision, multiple, parseFigure, payout, reachText, SOURCES, type Group, type Oracle, type Precision,
 } from "./precision";
 
 const DAY = 86400000;
@@ -116,10 +116,9 @@ export function PrecisionPage({ address }: { address: Address }) {
           {p.stage === "Settled" ? <Outcome p={p} /> : <Rules p={p} />}
           <h3>Where the answer comes from</h3>
           <Origin p={p} />
-          <p className="hint">Public: who plays and who tries to trade, and when. Never public: anyone's number, stake, price or payout. Once it's counted, everyone sees the pot and how close people were on average.</p>
+          <p className="hint">Public: who bets and who tries to trade, and when. Never public: anyone's number, stake, price or payout. Once it's counted, everyone sees the pot and how close people were on average.</p>
         </div>
         <aside>
-          <Play {...props} />
           <Trade {...props} />
           <Finish {...props} />
           <Status action={action} />
@@ -190,106 +189,6 @@ function Curve({ p }: { p: Precision }) {
       })}</tbody>
     </table></div>
   );
-}
-
-function Play({ p, action, reload }: Props) {
-  const { session, token, connect } = useApp();
-  const [text, setText] = useState("");
-  const [amount, setAmount] = useState("");
-  const [mine, setMine] = useState<{ guess: bigint; stake: bigint } | null>(null);
-  const [done, setDone] = useState<string | null>(null);
-  useEffect(() => { setMine(null); setDone(null); }, [session]);
-  const guess = useMemo(() => { try { return text.trim() ? parseFigure(text, p.decimals) : null; } catch { return null; } }, [text, p.decimals]);
-  if (!session) return <section className="panel"><h3>{p.stage === "Open" ? "Make your prediction" : "Did you play?"}</h3><button onClick={connect}>Connect wallet</button></section>;
-  const me = p.me;
-  if (!me) return null;
-
-  const position = async () => {
-    const [guessed, staked] = (await client.readContract({ address: p.address, abi: precisionAbi, functionName: "positionOf", args: [session.account] })) as unknown as Hex[];
-    const [g, s] = await reveal(session, p.address, [guessed, staked]);
-    return { guess: g, stake: s };
-  };
-  const play = () => action.run(async (step) => {
-    setDone(null);
-    const value = parseFigure(text, p.decimals);
-    const stake = units(amount);
-    if (value >= 2n ** 50n) throw new Error("That number is too large for this market.");
-    if (stake < p.minStake || stake > p.maxStake) throw new Error(`Stakes here are from ${money(p.minStake)} to ${money(p.maxStake)} USDC.`);
-    await ensurePrivate(session, token, stake, step);
-    if (!me.operator) {
-      step("Allow this market to take your stake, until predictions close…");
-      await send(session, token, cTokenAbi, "setOperator", [p.address, p.closesAt]);
-    }
-    step("Encrypting your number on this device…");
-    const e = await session.sdk.encrypt({
-      values: [{ type: "euint64", value }, { type: "euint64", value: stake }], contractAddress: p.address, userAddress: session.account,
-    });
-    step("Confirm your prediction in your wallet…");
-    await send(session, p.address, precisionAbi, "predict", [e.encryptedValues[0], e.encryptedValues[1], e.inputProof]);
-    step("Checking that it counted…");
-    const after = await position();
-    await reload();
-    setMine(after);
-    if (after.stake !== stake || after.guess !== value) throw new Error("Your prediction didn't count and no money was taken. Check your private balance and try again.");
-    setDone(`You predicted ${figure(value, p)} with ${money(stake)} USDC behind it. Only you can see that.`);
-  });
-  const over = p.stage === "Settled" || p.stage === "Void";
-  const score = mine && p.answer !== null ? closeness(mine.guess, p) : 0n;
-  const back = mine && (p.stage === "Void" ? mine.stake : payout(p, mine.stake * score));
-  // After a refused entry the contract lets the wallet try again.
-  const canPlay = p.stage === "Open" && (!me.played || (mine !== null && mine.stake === 0n));
-  const range = guess !== null && guess < 2n ** 50n ? span(p, guess) : null;
-
-  return (
-    <>
-      {canPlay && (me.may ? (
-        <section className="panel">
-          <h3>Make your prediction</h3>
-          <Field id="guess" label={`Your number${p.unit ? `, in ${p.unit}` : ""}`} hint={range ?? "One prediction per wallet, and it can't be changed."}>
-            <input id="guess" inputMode="decimal" value={text} placeholder={p.unit === "%" ? "41.3" : ""} onChange={(e) => setText(e.target.value)} />
-          </Field>
-          <Field id="guess-amount" label="Stake, in USDC" hint="You can lose this. If you need private USDC, test money is added for you.">
-            <input id="guess-amount" inputMode="decimal" value={amount} placeholder={money(p.minStake)} onChange={(e) => setAmount(e.target.value)} />
-          </Field>
-          <button disabled={action.busy} onClick={play}>Place private prediction</button>
-        </section>
-      ) : <section className="panel"><h3>You can't play here</h3><p>This wallet gives the answer, so it can't also predict it.</p></section>)}
-      {done && <p className="notice" role="status">{done}</p>}
-      {me.played && (
-        <section className="panel">
-          <h3>Your prediction</h3>
-          {!mine ? <button className="quiet" disabled={action.busy} onClick={() => action.run(async (step) => { step("Sign in your wallet to decrypt…"); setMine(await position()); })}>Show my prediction</button>
-            : mine.stake === 0n ? <p>{p.stage !== "Open" && p.offers.some((o) => o.status === "Tried" && !p.positions[o.position].bought && p.positions[o.position].owner.toLowerCase() === session.account.toLowerCase()) ? "You sold it, so its payout belongs to the buyer." : "It didn't count, so nothing was taken."}</p> : (
-              <table><tbody>
-                <tr><td>Your number</td><td>{figure(mine.guess, p)}</td></tr>
-                <tr><td>Your stake</td><td>{money(mine.stake)} USDC</td></tr>
-                {p.answer !== null && <tr><td>Your score</td><td>{(Number(score) / 100).toFixed(1)}%</td></tr>}
-                {over && <tr><td>You get back</td><td>{money(back!)} USDC</td></tr>}
-                {p.stage === "Settled" && <tr><td>Profit or loss</td><td>{back! >= mine.stake ? "+" : "−"}{money(back! >= mine.stake ? back! - mine.stake : mine.stake - back!)} USDC</td></tr>}
-              </tbody></table>)}
-          {over && !me.claimed && <button disabled={action.busy} onClick={() => action.run(async (step) => {
-            step("Confirm in your wallet…");
-            await send(session, p.address, precisionAbi, "claim");
-            await reload();
-          })}>{p.stage === "Void" ? "Take my stake back" : "Collect my payout"}</button>}
-          {over && me.claimed && <p className="hint">You've been paid in full.</p>}
-          {!over && p.stage !== "Open" && <p className="hint">Your payout is ready once the answer is in and counted.</p>}
-        </section>
-      )}
-    </>
-  );
-}
-
-/** The answers for which this number would earn something. */
-function span(p: Precision, guess: bigint): string {
-  if (p.relative) {
-    // Answers A with |A - g| < A x c, so A lies between g / (1 + c) and g / (1 - c).
-    const c = Number(p.cutoff) / 10_000;
-    const f = (x: number) => figure(BigInt(Math.round(x)), p);
-    return `Earns something if the answer is between ${f(Number(guess) / (1 + c))} and ${c < 1 ? f(Number(guess) / (1 - c)) : "any higher number"}.`;
-  }
-  const r = reachAt(p, 0n);
-  return `Earns something if the answer is between ${figure(guess > r ? guess - r : 0n, p)} and ${figure(guess + r, p)}.`;
 }
 
 /** Bringing in the answer and counting: open to anyone, so nothing depends on the creator. */

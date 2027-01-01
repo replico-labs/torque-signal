@@ -24,7 +24,8 @@ export function useAction() {
       setStep(null);
     }
   }, []);
-  return { busy: step !== null, step, error, run };
+  const clear = useCallback(() => setError(null), []);
+  return { busy: step !== null, step, error, run, clear };
 }
 export type Action = ReturnType<typeof useAction>;
 

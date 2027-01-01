@@ -21,7 +21,7 @@ export const problems = [];
 
 /** A browser with its own wallet: anvil signs for its unlocked accounts. */
 export async function person(name, account, viewport = { width: 1280, height: 900 }) {
-  const context = await browser.newContext({ viewport, acceptDownloads: true });
+  const context = await browser.newContext({ viewport, deviceScaleFactor: Number(process.env.SCALE ?? 1), acceptDownloads: true });
   await context.exposeFunction("__rpc", async (method, params) => {
     try { return { result: await rpc(method, params) }; } catch (e) { return { error: { code: e.code, message: e.message, data: e.data } }; }
   });

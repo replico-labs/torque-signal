@@ -1,187 +1,300 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { parseUnits, type Hex } from "viem";
 import { precisionAbi } from "./abi";
-import { Field, until, useApp, type Action } from "./app-context";
+import { Field, until, useApp, when, type Action } from "./app-context";
 import { client, cTokenAbi, money, reveal, send, short, units, ZERO_HANDLE, type Session } from "./chain";
 import { ensurePrivate } from "./Funds";
-import { closeness, figure, parseFigure, payout, type Precision, type Position } from "./precision";
+import { closeness, figure, parseFigure, payout, reachAt, type Precision, type Position } from "./precision";
 
 interface Props { p: Precision; action: Action; reload: () => Promise<void> }
-type Shown = Record<string, bigint>;
+type Tab = "place" | "sell" | "buy" | "history";
+type Bet = Pick<Position, "id" | "claimed" | "listed" | "bought" | "guess" | "stake">;
+type Step = (t: string) => void;
 
+const TABS: [Tab, string][] = [["place", "Place bet"], ["sell", "Sell bet"], ["buy", "Buy bets"], ["history", "History & orders"]];
+const PAR = 10_000n; // prices are in ten-thousandths of a USDC for each USDC staked
+const MAX_PRICE = 400n * PAR;
 const same = (a: string, b?: string) => a.toLowerCase() === b?.toLowerCase();
-const LIMIT = 400; // the contract's highest price
 
-/** "1.15" per staked USDC, in the contract's ten-thousandths. */
 function parsePrice(text: string): bigint {
   const t = text.trim();
-  if (!/^\d+(\.\d{1,4})?$/.test(t)) throw new Error("Write the price in digits, like 1.15, with up to 4 decimal places.");
+  if (!/^\d+(\.\d{1,4})?$/.test(t)) throw new Error("Write the price in digits, like 1.30, with up to 4 decimal places.");
   const v = parseUnits(t, 4);
-  if (v === 0n || v > BigInt(LIMIT) * 10_000n) throw new Error(`Prices go from 0.0001 to ${LIMIT} USDC for each USDC staked.`);
+  if (v === 0n || v > MAX_PRICE) throw new Error("Prices go from 0.0001 to 400 USDC for each USDC staked.");
   return v;
 }
+const attempt = <T,>(f: () => T): T | null => { try { return f(); } catch { return null; } };
 
-/** Selling a prediction to someone who can't see it, and buying one the same way. */
+/** The answers for which this number would earn something. */
+function span(p: Precision, guess: bigint): string {
+  const between = (a: bigint, b: bigint) => `${figure(a, p.unit === "%" ? p : { ...p, unit: "" })} to ${figure(b, p)}`;
+  if (p.relative) {
+    // Answers A with |A - g| < A x c, so A lies between g / (1 + c) and g / (1 - c).
+    const c = Number(p.cutoff) / 10_000;
+    const f = (x: number) => figure(BigInt(Math.round(x)), p);
+    return c < 1 ? between(BigInt(Math.round(Number(guess) / (1 + c))), BigInt(Math.round(Number(guess) / (1 - c)))) : `${f(Number(guess) / (1 + c))} or more`;
+  }
+  const r = reachAt(p, 0n);
+  return between(guess > r ? guess - r : 0n, guess + r);
+}
+
+const Line = ({ label, children }: { label: string; children: ReactNode }) => <div className="kv"><span>{label}</span><b>{children}</b></div>;
+const Row = ({ title, note, value, sub, children }: { title: string; note: string; value?: ReactNode; sub?: string; children?: ReactNode }) => (
+  <li>
+    <div><b>{title}</b><span>{note}</span></div>
+    {value !== undefined && <div><b>{value}</b>{sub && <span>{sub}</span>}</div>}
+    {children}
+  </li>
+);
+
+/** Everything a player does in one prediction, one tab at a time. */
 export function Trade({ p, action, reload }: Props) {
   const { session, token, connect } = useApp();
-  const [asks, setAsks] = useState<Record<number, string>>({});
-  const [pick, setPick] = useState("");
-  const [bid, setBid] = useState("");
-  const [low, setLow] = useState("");
-  const [high, setHigh] = useState("");
-  const [deposit, setDeposit] = useState("");
-  const [hours, setHours] = useState("1");
-  const [shown, setShown] = useState<Shown>({});
+  const [picked, setPicked] = useState<Tab | null>(null);
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [shown, setShown] = useState<Record<string, bigint>>({});
   const [done, setDone] = useState<string | null>(null);
   useEffect(() => { setShown({}); setDone(null); }, [session]);
-  if (p.version < 2) return null;
+  const f = (k: string) => form[k] ?? "";
+  const input = (k: string, placeholder = "") => <input id={k} inputMode="decimal" autoComplete="off" placeholder={placeholder} value={f(k)} onChange={(e) => { const v = e.target.value; setForm((old) => ({ ...old, [k]: v })); }} />;
+  const clear = (...keys: string[]) => setForm((old) => ({ ...old, ...Object.fromEntries(keys.map((k) => [k, ""])) }));
+
   const account = session?.account;
-  const mine = p.positions.filter((x) => same(x.owner, account));
-  const bought = mine.filter((x) => x.bought);
-  const selling = p.positions.filter((x) => x.listed && !same(x.owner, account));
-  const offers = p.offers.filter((o) => same(o.buyer, account));
+  const me = p.me;
   const over = p.stage === "Settled" || p.stage === "Void";
-  const trading = p.stage === "Waiting" && p.now < p.answerAt;
+  const trading = p.version >= 2 && p.stage === "Waiting" && p.now < p.answerAt;
+  // Markets from before trading keep one bet per wallet, without an id.
+  const bets: Bet[] = p.version >= 2 ? p.positions.filter((x) => same(x.owner, account))
+    : me?.played ? [{ id: -1, claimed: me.claimed, listed: false, bought: false, guess: me.guess, stake: me.stake }] : [];
+  const own = bets.find((x) => !x.bought);
+  const ids = bets.map((x) => x.id);
+  const sellable = bets.filter((x) => shown[x.stake] !== 0n);
+  const waiting = p.offers.filter((o) => ids.includes(o.position) && p.positions[o.position].listed && o.status === "Open" && o.expiresAt > p.now);
+  const selling = p.positions.filter((x) => x.listed && !same(x.owner, account));
+  const tab: Tab = picked ?? (p.stage === "Open" ? "place" : trading ? (own ? "sell" : "buy") : "history");
 
-  const go = (work: (s: Session, step: (t: string) => void) => Promise<void>) => async () => {
-    const s = session ?? (await connect());
-    if (!s) return;
+  const go = (work: (s: Session, step: Step) => Promise<void>) => async () => {
+    if (!session) return void (await connect());
     setDone(null);
-    await action.run(async (step) => { try { await work(s, step); } finally { await reload(); } });
+    await action.run(async (step) => { try { await work(session, step); } finally { await reload(); } });
   };
-  const call = (s: Session, fn: string, args: readonly unknown[]) => send(s, p.address, precisionAbi, fn, args);
-  const show = (handles: readonly Hex[]) => go(async (s, step) => {
-    step("Sign in your wallet to decrypt…");
-    const real = handles.filter((h) => h !== ZERO_HANDLE);
-    const values = await reveal(s, p.address, real);
-    setShown((old) => ({ ...old, ...Object.fromEntries(real.map((h, i) => [h, values[i]])) }));
+  const call = (s: Session, fn: string, args: readonly unknown[] = []) => send(s, p.address, precisionAbi, fn, args);
+  const open = async (s: Session, handles: readonly Hex[]) => {
+    const values = await reveal(s, p.address, handles);
+    setShown((old) => ({ ...old, ...Object.fromEntries(handles.map((h, i) => [h, values[i]])) }));
+    return values;
+  };
+  const encrypt = (s: Session, values: bigint[]) => s.sdk.encrypt({ values: values.map((value) => ({ type: "euint64" as const, value })), contractAddress: p.address, userAddress: s.account });
+  const allow = async (s: Session, end: number, step: Step) => {
+    if (await client.readContract({ address: token, abi: cTokenAbi, functionName: "isOperator", args: [s.account, p.address] })) return;
+    step("Allow this market to take your USDC…");
+    await send(s, token, cTokenAbi, "setOperator", [p.address, end]);
+  };
+  const confirm = (fn: string, args: readonly unknown[], after?: string) => go(async (s, step) => {
+    step("Confirm in your wallet…");
+    await call(s, fn, args);
+    if (after) setDone(after);
   });
 
-  const list = (x: Position) => go(async (s, step) => {
-    const price = parsePrice(asks[x.id] ?? "");
-    step("Encrypting your price on this device…");
-    const e = await s.sdk.encrypt({ values: [{ type: "euint64", value: price }], contractAddress: p.address, userAddress: s.account });
-    step("Confirm in your wallet…");
-    await call(s, "list", [BigInt(x.id), e.encryptedValues[0], e.inputProof]);
-    setAsks((old) => ({ ...old, [x.id]: "" }));
+  const place = go(async (s, step) => {
+    const guess = parseFigure(f("guess"), p.decimals);
+    const stake = units(f("guess-amount"));
+    if (guess >= 2n ** 50n) throw new Error("That number is too large for this market.");
+    if (stake < p.minStake || stake > p.maxStake) throw new Error(`Stakes here are from ${money(p.minStake)} to ${money(p.maxStake)} USDC.`);
+    await ensurePrivate(s, token, stake, step);
+    await allow(s, p.closesAt, step);
+    step("Encrypting your bet on this device…");
+    const e = await encrypt(s, [guess, stake]);
+    step("Confirm your bet in your wallet…");
+    await call(s, "predict", [e.encryptedValues[0], e.encryptedValues[1], e.inputProof]);
+    step("Checking that it counted…");
+    const at = (await client.readContract({ address: p.address, abi: precisionAbi, functionName: "positionOf", args: [s.account] })) as unknown as Hex[];
+    const [g, k] = await open(s, at.slice(0, 2));
+    if (k !== stake || g !== guess) throw new Error("Your bet didn't count and no money was taken. Check your private balance and try again.");
+    setDone(`You bet ${money(stake)} USDC on ${figure(guess, p)}. Only you can see that.`);
+    clear("guess", "guess-amount");
   });
-  const tryOffer = (i: number) => go(async (s, step) => {
+
+  const sale = sellable.find((x) => String(x.id) === f("sell-pick")) ?? sellable[0];
+  const list = go(async (s, step) => {
+    const total = units(f("ask"));
+    if (total <= 0n) throw new Error("Write the lowest price you'd take, in USDC.");
+    step("Reading your bet…");
+    const [stake] = await open(s, [sale.stake]);
+    if (!stake) throw new Error("That bet is empty, so there's nothing to sell.");
+    const price = (total * PAR + stake - 1n) / stake; // rounded up, so never below what they asked
+    if (price > MAX_PRICE) throw new Error(`The highest price for this bet is ${money((stake * MAX_PRICE) / PAR)} USDC.`);
+    step("Encrypting your price on this device…");
+    const e = await encrypt(s, [price]);
+    step("Confirm in your wallet…");
+    await call(s, "list", [BigInt(sale.id), e.encryptedValues[0], e.inputProof]);
+    setDone("Your bet is for sale. When someone makes an offer, it shows up here.");
+    clear("ask");
+  });
+  const tryOffer = (i: number, id: number) => go(async (s, step) => {
     step("Confirm in your wallet…");
     await call(s, "accept", [BigInt(i)]);
     step("Checking whether it matched…");
-    const o = (await client.readContract({ address: p.address, abi: precisionAbi, functionName: "offers" }))[i] as unknown as { paid: Hex };
-    const [paid] = await reveal(s, p.address, [o.paid]);
-    setDone(paid ? `Sold for ${money(paid)} USDC. It's in your private balance.` : "It didn't match, so you still have your prediction. Nobody else can tell.");
-    setShown((old) => ({ ...old, [o.paid]: paid }));
+    const read = (functionName: "offers" | "positions") => client.readContract({ address: p.address, abi: precisionAbi, functionName }) as unknown as Promise<{ paid: Hex; stake: Hex }[]>;
+    const [offers, positions] = await Promise.all([read("offers"), read("positions")]);
+    const [paid] = await open(s, [offers[i].paid, positions[id].stake]);
+    setDone(paid ? `Sold for ${money(paid)} USDC. It's in your private balance.` : "No match, so you still have your bet.");
   });
-  const offer = go(async (s, step) => {
-    const id = selling.find((x) => String(x.id) === pick) ?? selling[0];
-    const price = parsePrice(bid);
-    const [from, to] = [parseFigure(low, p.decimals), parseFigure(high, p.decimals)];
-    const held = units(deposit);
-    if (to < from) throw new Error("The highest number can't be below the lowest.");
-    if (held <= 0n) throw new Error("Put down a deposit. It pays for the prediction if the offer matches.");
-    const min = (p.minStake * price) / 10_000n;
-    if (held < min) throw new Error(`At your price, even the smallest stake here could cost ${money(min)} USDC. Put down more, or offer less.`);
+
+  const target = selling.find((x) => String(x.id) === f("buy-pick")) ?? selling[0];
+  const price = attempt(() => parsePrice(f("buy-price"))), budget = attempt(() => units(f("buy-budget")));
+  const hours = f("buy-hours") || "1";
+  const buy = go(async (s, step) => {
+    const bid = parsePrice(f("buy-price"));
+    const [low, high] = [parseFigure(f("buy-low"), p.decimals), parseFigure(f("buy-high"), p.decimals)];
+    const held = units(f("buy-budget"));
+    if (high < low) throw new Error("The highest number can't be below the lowest.");
+    const min = (p.minStake * bid) / PAR;
+    if (held <= 0n || held < min) throw new Error(`At that price, even the smallest bet here costs ${money(min)} USDC. Raise your budget or lower your price.`);
     await ensurePrivate(s, token, held, step);
-    const operator = await client.readContract({ address: token, abi: cTokenAbi, functionName: "isOperator", args: [s.account, p.address] });
-    if (!operator) {
-      step("Allow this market to take your deposit, until trading ends…");
-      await send(s, token, cTokenAbi, "setOperator", [p.address, p.answerAt]);
-    }
+    await allow(s, p.answerAt, step);
     step("Encrypting your offer on this device…");
-    const e = await s.sdk.encrypt({ values: [price, from, to, held].map((value) => ({ type: "euint64" as const, value })), contractAddress: p.address, userAddress: s.account });
+    const e = await encrypt(s, [bid, low, high, held]);
     const { timestamp } = await client.getBlock();
-    const expires = Math.min(Number(timestamp) + Number(hours) * 3600, p.answerAt);
     step("Confirm your offer in your wallet…");
-    await call(s, "offer", [BigInt(id.id), e.encryptedValues, e.inputProof, expires]);
-    setDone("Your offer is in. The seller can try it, but can't see your price, range or deposit.");
-    setBid(""); setLow(""); setHigh(""); setDeposit("");
+    await call(s, "offer", [BigInt(target.id), e.encryptedValues, e.inputProof, Math.min(Number(timestamp) + Number(hours) * 3600, p.answerAt)]);
+    setDone("Offer sent. You can follow or cancel it in History & orders.");
+    clear("buy-low", "buy-high", "buy-price", "buy-budget");
   });
 
-  const notice = done && <p className="notice" role="status">{done}</p>;
-  const result = (paid: Hex, yes: (v: bigint) => string) => shown[paid] === undefined
-    ? <button className="quiet" disabled={action.busy} onClick={show([paid])}>Show how it went</button>
-    : <span>{shown[paid] ? yes(shown[paid]) : "Didn't match"}</span>;
-  const cover = (() => { try { return money((p.maxStake * parsePrice(bid)) / 10_000n); } catch { return null; } })();
+  const main = (label: string, run: () => void, ready = true) => <button className="main" disabled={action.busy || (!!session && (!ready || !me))} onClick={run}>{session ? label : "Connect wallet"}</button>;
+  const name = (x: Bet) => (shown[x.stake] && shown[x.guess] !== undefined ? `${figure(shown[x.guess], p)}, ${money(shown[x.stake])} USDC` : x.bought ? `Bet ${x.id + 1}, bought` : "Your bet");
+  const closed = (verb: string) => (
+    <p className="quiet">{p.version < 2 ? "This is an older prediction, from before bets could be traded."
+      : p.stage === "Open" ? (p.answerAt > p.closesAt ? `${verb} opens when betting closes, on ${when(p.closesAt)}.` : "This prediction has no trading time.")
+      : `${verb} ended on ${when(p.answerAt)}.`}</p>
+  );
+  const barred = <p className="quiet">This wallet gives the answer, so it can't bet here.</p>;
 
+  const panels: Record<Tab, () => ReactNode> = {
+    place() {
+      if (p.stage !== "Open") return <p className="quiet">Betting closed on {when(p.closesAt)}.</p>;
+      if (me && !me.may) return barred;
+      if (own && shown[own.stake] !== 0n) return done ? null : <p className="quiet">Your bet is in. See it in History & orders.</p>;
+      const guess = attempt(() => (f("guess").trim() ? parseFigure(f("guess"), p.decimals) : null));
+      return (<>
+        <Field id="guess" label={`Your number${p.unit ? `, in ${p.unit}` : ""}`}>{input("guess", p.unit === "%" ? "41.3" : "")}</Field>
+        <Field id="guess-amount" label="Stake, in USDC">{input("guess-amount", money(p.minStake))}</Field>
+        <Line label="Pays if the answer is">{guess !== null && guess < 2n ** 50n ? span(p, guess) : "—"}</Line>
+        <Line label="Most you can lose">{attempt(() => (units(f("guess-amount")) > 0n ? `${money(units(f("guess-amount")))} USDC` : null)) ?? "—"}</Line>
+        {main("Place bet", place, !!f("guess").trim() && !!f("guess-amount").trim())}
+        <p className="hint">One bet per wallet, and it can't be changed. If you're short of test USDC, it's added for you.</p>
+      </>);
+    },
+    sell() {
+      if (!trading) return closed("Selling");
+      if (!session) return <><p className="quiet">Connect your wallet to sell your bet.</p>{main("", list)}</>;
+      if (!sale) return <p className="quiet">You have no bet to sell here.</p>;
+      const offers = waiting.filter((o) => o.position === sale.id);
+      const ask = <Field id="ask" label="Lowest price, in USDC">{input("ask", "115")}</Field>;
+      return (<>
+        {sellable.length > 1 ? <Field id="sell-pick" label="Bet"><select id="sell-pick" value={String(sale.id)} onChange={(e) => setForm((old) => ({ ...old, "sell-pick": e.target.value }))}>{sellable.map((x) => <option key={x.id} value={x.id}>{name(x)}</option>)}</select></Field>
+          : <Line label="Selling">{name(sale)}</Line>}
+        {!sale.listed ? <>
+          {ask}
+          <Line label="Trading ends in">{until(p.answerAt, p.now)}</Line>
+          {main("Put up for sale", list, !!f("ask").trim())}
+          <p className="hint">Buyers can't see your number, stake or price.</p>
+        </> : <>
+          <Line label="Status">For sale</Line>
+          {offers.length === 0 ? <p className="quiet">No offers yet.</p> : <ul className="rows">{offers.map((o) => (
+            <Row key={o.id} title={`Offer from ${short(o.buyer)}`} note={`Good for ${until(o.expiresAt, p.now)}`}><button disabled={action.busy} onClick={tryOffer(o.id, sale.id)}>Try it</button></Row>
+          ))}</ul>}
+          {offers.length > 0 && <p className="hint">If it matches, your bet sells halfway between your price and theirs, so you each learn the other's. If not, nothing changes.</p>}
+          <details><summary>Change price or stop selling</summary>
+            {ask}
+            <div className="buttons">
+              <button className="quiet" disabled={action.busy || !f("ask").trim()} onClick={list}>Change price</button>
+              <button className="quiet" disabled={action.busy} onClick={confirm("unlist", [BigInt(sale.id)], "Your bet is no longer for sale.")}>Stop selling</button>
+            </div>
+          </details>
+        </>}
+      </>);
+    },
+    buy() {
+      if (!trading) return closed("Buying");
+      if (me && !me.may) return barred;
+      if (!target) return <p className="quiet">No bets are for sale right now.</p>;
+      const ready = ["buy-low", "buy-high", "buy-price", "buy-budget"].every((k) => f(k).trim());
+      return (<>
+        {selling.length > 1 ? <Field id="buy-pick" label={`Bet, ${selling.length} for sale`}><select id="buy-pick" value={String(target.id)} onChange={(e) => setForm((old) => ({ ...old, "buy-pick": e.target.value }))}>{selling.map((x) => <option key={x.id} value={x.id}>Bet {x.id + 1}, from {short(x.owner)}</option>)}</select></Field>
+          : <Line label="Buying">Bet {target.id + 1}, from {short(target.owner)}</Line>}
+        <fieldset className="range"><legend>Numbers you'd accept{p.unit ? `, in ${p.unit}` : ""}</legend>
+          <label htmlFor="buy-low">From</label>{input("buy-low")}<label htmlFor="buy-high">to</label>{input("buy-high")}
+        </fieldset>
+        <Field id="buy-price" label="Highest price, per 1 USDC staked">{input("buy-price", "1.30")}</Field>
+        <Field id="buy-budget" label="Budget, in USDC">{input("buy-budget", "300")}</Field>
+        <Line label="Enough for a stake up to">{price && budget ? `${money((budget * PAR) / price)} USDC` : "—"}</Line>
+        <Line label="If it doesn't match">Full refund</Line>
+        <details><summary>Offer lasts<span>{hours === "1" ? "1 hour" : hours === "6" ? "6 hours" : "Until trading ends"}</span></summary>
+          <div className="pills">{[["1", "1 hour"], ["6", "6 hours"], ["10000", "Until trading ends"]].map(([v, l]) => <button key={v} className="quiet" aria-pressed={hours === v} onClick={() => setForm((old) => ({ ...old, "buy-hours": v }))}>{l}</button>)}</div>
+          <p className="hint">Keep it short if news could change what the bet is worth.</p>
+        </details>
+        {main("Send offer", buy, ready)}
+        <p className="hint">The seller can't see your numbers, price or budget.</p>
+      </>);
+    },
+    history() {
+      if (!session) return <><p className="quiet">Connect your wallet to see your bets and orders.</p>{main("", list)}</>;
+      const orders = p.offers.filter((o) => same(o.buyer, account) || (ids.includes(o.position) && o.status === "Tried"));
+      const hidden = [...bets.flatMap((x) => [x.guess, x.stake]), ...orders.filter((o) => o.status === "Tried").map((o) => o.paid)].filter((h) => h !== ZERO_HANDLE && shown[h] === undefined);
+      // A trade that missed leaves the buyer an empty bet, which only they can tell.
+      const held = bets.filter((x) => !(x.bought && shown[x.stake] === 0n));
+      if (!held.length && !orders.length) return <p className="quiet">You have no bets or orders here.</p>;
+      const score = (x: Bet) => closeness(shown[x.guess], p);
+      return (<>
+        {hidden.length > 0 && <button className="quiet wide" disabled={action.busy} onClick={go(async (s, step) => { step("Sign in your wallet to decrypt…"); await open(s, hidden); })}>Show my numbers</button>}
+        {held.length > 0 && <><h3>Bets</h3><ul className="rows">{held.map((x) => {
+          const stake = shown[x.stake], known = stake !== undefined && shown[x.guess] !== undefined;
+          const from = x.bought ? `Bet ${x.id + 1}, bought` : "Placed by you";
+          const settled = p.stage === "Settled";
+          if (known && stake === 0n) return <Row key={x.id} title={figure(shown[x.guess], p)} note={p.offers.some((o) => o.position === x.id && o.status === "Tried") ? "Sold. Its payout belongs to the buyer." : "It didn't count, so nothing was taken."} />;
+          const back = !known ? 0n : p.stage === "Void" ? stake : settled ? payout(p, stake * score(x)) : 0n;
+          const note = known && settled ? `${from}, scored ${(Number(score(x)) / 100).toFixed(1)}%` : `${from}${x.listed && trading ? ", for sale" : ""}`;
+          return (
+            <Row key={x.id} title={known ? figure(shown[x.guess], p) : "Hidden number"} note={note}
+              value={known ? `${money(over ? back : stake)} USDC` : "•••"}
+              sub={!known ? undefined : p.stage === "Void" ? "refund" : settled ? (x.bought ? `from ${money(stake)} staked` : `${back >= stake ? "+" : "−"}${money(back >= stake ? back - stake : stake - back)} USDC`) : "stake"}>
+              {over && (x.claimed ? <span className="paid">Paid in full</span> : (known || !x.bought) && <button disabled={action.busy} onClick={confirm(x.id < 0 ? "claim" : "claimPosition", x.id < 0 ? [] : [BigInt(x.id)])}>{p.stage === "Void" ? "Take stake back" : "Collect payout"}</button>)}
+            </Row>
+          );
+        })}</ul></>}
+        {orders.length > 0 && <><h3>Orders</h3><ul className="rows">{[...orders].reverse().map((o) => {
+          const buyer = same(o.buyer, account), paid = shown[o.paid];
+          const title = buyer ? `Buy bet ${o.position + 1}` : `Sell to ${short(o.buyer)}`;
+          if (o.status === "Tried") return paid === undefined ? <Row key={o.id} title={title} note="Tried by the seller" value="•••" />
+            : paid ? <Row key={o.id} title={title} note={buyer ? "Bought" : "Sold"} value={`${money(paid)} USDC`} /> : <Row key={o.id} title={title} note="No match" value="0 USDC" />;
+          if (o.status === "Cancelled") return <Row key={o.id} title={title} note="Cancelled" />;
+          const live = trading && o.expiresAt > p.now;
+          return <Row key={o.id} title={title} note={live ? `Open for ${until(o.expiresAt, p.now)}` : "Expired"}><button className="quiet" disabled={action.busy} onClick={confirm("cancelOffer", [BigInt(o.id)], "Your money is back in your private balance.")}>{live ? "Cancel" : "Take money back"}</button></Row>;
+        })}</ul></>}
+        {bets.length > 0 && !over && p.stage !== "Open" && <p className="hint">Payouts are ready once the answer is in and counted.</p>}
+      </>);
+    },
+  };
+
+  const change = (t: Tab) => { setPicked(t); setDone(null); action.clear(); };
+  const keys = (e: KeyboardEvent) => {
+    const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!by) return;
+    const next = TABS[(TABS.findIndex(([t]) => t === tab) + by + TABS.length) % TABS.length][0];
+    change(next);
+    document.getElementById(`tab-${next}`)?.focus();
+  };
   return (
-    <>
-      {p.stage === "Open" && p.answerAt > p.closesAt && <p className="hint">Once predictions close, you can sell yours or buy someone else's in private, until the answer is due.</p>}
-      {trading && !session && <section className="panel"><h3>Sealed trading is open</h3><p>Sell your prediction, or buy someone else's, for {until(p.answerAt, p.now)} more. Prices stay encrypted.</p><button onClick={connect}>Connect wallet</button></section>}
-      {trading && session && mine.filter((x) => !x.bought || x.listed || (shown[x.stake] ?? 0n) > 0n).map((x) => {
-        const open = p.offers.filter((o) => o.position === x.id && o.status === "Open" && o.expiresAt > p.now);
-        const tried = p.offers.filter((o) => o.position === x.id && o.status === "Tried");
-        return (
-          <section className="panel" key={x.id}>
-            <h3>Sell {x.bought ? `bet ${x.id + 1}` : "your prediction"}</h3>
-            {x.listed ? <>
-              <p>It's for sale. Everyone can see that, but not your number, stake or price.</p>
-              {open.length === 0 && <p className="hint">No offers yet.</p>}
-              {open.map((o) => <p className="offer" key={o.id}><span>Sealed offer from {short(o.buyer)}, good for {until(o.expiresAt, p.now)}</span><button disabled={action.busy} onClick={tryOffer(o.id)}>Try this offer</button></p>)}
-              {open.length > 0 && <p className="hint">If it matches, your whole prediction is sold at the price halfway between yours and theirs, and you'll each learn the other's price.</p>}
-            </> : <p>Sell before the answer is known. You keep nothing of the pot, and the buyer takes over your number and stake.</p>}
-            {tried.map((o) => <p className="offer" key={o.id}><span>Tried with {short(o.buyer)}</span>{result(o.paid, (v) => `Sold for ${money(v)} USDC`)}</p>)}
-            <Field id={`ask-${x.id}`} label={x.listed ? "Change your lowest price, for each USDC staked" : "Your lowest price, for each USDC staked"} hint="1.15 means at least 115 USDC for a stake of 100. Encrypted.">
-              <input id={`ask-${x.id}`} inputMode="decimal" placeholder="1.15" value={asks[x.id] ?? ""} onChange={(e) => { const v = e.target.value; setAsks((old) => ({ ...old, [x.id]: v })); }} />
-            </Field>
-            <button className={x.listed ? "quiet" : undefined} disabled={action.busy || !asks[x.id]?.trim()} onClick={list(x)}>{x.listed ? "Change the price" : "Put it up for sale"}</button>
-            {x.listed && <button className="quiet" disabled={action.busy} onClick={go(async (s, step) => { step("Confirm in your wallet…"); await call(s, "unlist", [BigInt(x.id)]); })}>Stop selling</button>}
-          </section>
-        );
-      })}
-      {trading && session && (selling.length === 0 ? <p className="hint">Nobody else is selling their prediction right now.</p> : p.me && !p.me.may ? null : (
-        <section className="panel">
-          <h3>Buy a prediction</h3>
-          <p>You can't see the number, so say which numbers you'd take. If it's outside them, or your price is too low, you get your whole deposit back.</p>
-          <Field id="buy-pick" label="Which one"><select id="buy-pick" value={pick || String(selling[0].id)} onChange={(e) => setPick(e.target.value)}>{selling.map((x) => <option key={x.id} value={x.id}>Bet {x.id + 1}, from {short(x.owner)}</option>)}</select></Field>
-          <div className="pair">
-            <Field id="buy-low" label={`Lowest number${p.unit ? `, in ${p.unit}` : ""}`}><input id="buy-low" inputMode="decimal" value={low} onChange={(e) => setLow(e.target.value)} /></Field>
-            <Field id="buy-high" label="Highest number"><input id="buy-high" inputMode="decimal" value={high} onChange={(e) => setHigh(e.target.value)} /></Field>
-          </div>
-          <Field id="buy-price" label="Your highest price, for each USDC staked" hint="1.30 means up to 130 USDC for a stake of 100. You pay halfway between this and the seller's price.">
-            <input id="buy-price" inputMode="decimal" placeholder="1.30" value={bid} onChange={(e) => setBid(e.target.value)} />
-          </Field>
-          <Field id="buy-deposit" label="Deposit, in USDC" hint={cover ? `Stakes here go up to ${money(p.maxStake)}, so ${cover} covers any of them. Too little means no match.` : "It has to cover the price times their stake, which you can't see. Too little means no match."}>
-            <input id="buy-deposit" inputMode="decimal" value={deposit} onChange={(e) => setDeposit(e.target.value)} />
-          </Field>
-          <Field id="buy-hours" label="Good for" hint="Keep it short if news could change what it's worth. You can take it back at any time until it's tried."><select id="buy-hours" value={hours} onChange={(e) => setHours(e.target.value)}>
-            <option value="1">1 hour</option><option value="6">6 hours</option><option value="10000">Until trading ends</option>
-          </select></Field>
-          <button disabled={action.busy || !bid.trim() || !low.trim() || !high.trim() || !deposit.trim()} onClick={offer}>Make a sealed offer</button>
-        </section>
-      ))}
-      {notice}
-      {offers.length > 0 && (
-        <section className="panel">
-          <h3>Your offers</h3>
-          {offers.map((o) => <p className="offer" key={o.id}>
-            <span>Bet {o.position + 1}{o.status === "Open" ? (trading && o.expiresAt > p.now ? `, good for ${until(o.expiresAt, p.now)}` : ", no longer valid") : ""}</span>
-            {o.status === "Cancelled" ? <span>Taken back</span> : o.status === "Tried" ? result(o.paid, (v) => `Bought for ${money(v)} USDC`)
-              : <button className="quiet" disabled={action.busy} onClick={go(async (s, step) => { step("Confirm in your wallet…"); await call(s, "cancelOffer", [BigInt(o.id)]); setDone("Your deposit is back in your private balance."); })}>Take my deposit back</button>}
-          </p>)}
-        </section>
-      )}
-      {bought.map((x) => {
-        const known = x.stake in shown;
-        const stake = shown[x.stake] ?? 0n, guess = shown[x.guess] ?? 0n;
-        const back = p.stage === "Void" ? stake : p.answer !== null ? payout(p, stake * closeness(guess, p)) : 0n;
-        return (
-          <section className="panel" key={`bought-${x.id}`}>
-            <h3>Bet {x.id + 1}</h3>
-            {!known ? <button className="quiet" disabled={action.busy} onClick={show([x.guess, x.stake])}>Show what I bought</button>
-              : stake === 0n ? <p>{p.offers.some((o) => o.position === x.id && o.status === "Tried") ? "There's nothing left in it, because you sold it or the trade never matched." : "The trade didn't match, so this one is empty. Your deposit came back."}</p> : (<>
-                <table><tbody>
-                  <tr><td>Its number</td><td>{figure(guess, p)}</td></tr>
-                  <tr><td>Its stake</td><td>{money(stake)} USDC</td></tr>
-                  {over && <tr><td>You get</td><td>{money(back)} USDC</td></tr>}
-                </tbody></table>
-                {trading && !x.listed && <p className="hint">You can sell it on, in the box above.</p>}</>)}
-            {over && !x.claimed && !(known && stake === 0n) && <button disabled={action.busy} onClick={go(async (s, step) => { step("Confirm in your wallet…"); await call(s, "claimPosition", [BigInt(x.id)]); })}>{p.stage === "Void" ? "Take its stake" : "Collect its payout"}</button>}
-            {x.claimed && <p className="hint">You've been paid in full.</p>}
-          </section>
-        );
-      })}
-    </>
+    <section className="trade">
+      <div className="tabs" role="tablist" aria-label="Bet and trade" onKeyDown={keys}>
+        {TABS.map(([t, label]) => <button key={t} id={`tab-${t}`} role="tab" aria-selected={tab === t} aria-controls="trade-panel" tabIndex={tab === t ? 0 : -1} onClick={() => change(t)}>{label}{t === "sell" && trading && waiting.length > 0 && <i aria-label={`${waiting.length} offers`}>{waiting.length}</i>}</button>)}
+      </div>
+      <div className="body" id="trade-panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
+        {panels[tab]()}
+        {done && <p className="notice" role="status">{done}</p>}
+      </div>
+    </section>
   );
 }

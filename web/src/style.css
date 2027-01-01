@@ -75,8 +75,44 @@ legend { padding: 0 10px 0 0; }
 .views .cipher { font: 500 17px/1.4 var(--mono); }
 .cipher { font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; }
 
-.offer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; border-top: 1px solid var(--line); padding-top: 12px; }
-.offer button { margin: 0; }
+/* One card for everything a player does, one tab at a time. */
+.trade { background: var(--card); border: 1px solid var(--line); border-radius: 4px; }
+.tabs { display: flex; justify-content: space-between; border-bottom: 1px solid var(--line); padding-inline: 8px; }
+.tabs button { position: relative; flex: 0 1 auto; background: none; color: var(--soft); border-radius: 0; border-bottom: 2px solid transparent; padding: 14px 6px 12px; font-size: 14px; line-height: 1.2; }
+.tabs button:hover { color: var(--ink); filter: none; }
+.tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--green); }
+.tabs i { position: absolute; top: 1px; right: -3px; font: 700 11px/16px var(--mono); min-width: 16px; border-radius: 9px; background: var(--green); color: var(--on); }
+.trade .body { padding: 20px; }
+.trade .body > :first-child { margin-top: 0; }
+.trade .field > input, .range input { font: 600 18px var(--mono); min-height: 48px; }
+.trade h3 { font-size: 14px; color: var(--soft); font-weight: 600; margin: 20px 0 0; }
+.trade p.quiet { color: var(--soft); margin: 0; }
+.trade .main, .trade .wide { width: 100%; margin-top: 12px; }
+.trade .main { min-height: 52px; }
+.trade .kv + .field, .trade .kv + .range { margin-top: 16px; }
+.trade details { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 4px; }
+.trade summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; }
+.trade summary::after { content: "+"; font: 600 18px var(--mono); color: var(--soft); }
+.trade details[open] summary::after { content: "−"; }
+.trade summary span { margin-left: auto; color: var(--soft); }
+.trade { margin-bottom: 20px; }
+.kv { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding-block: 4px; font-size: 14px; }
+.kv span { color: var(--soft); }
+.kv b { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+.range { border: 0; padding: 0; margin: 0 0 18px; display: grid; grid-template-columns: auto 1fr auto 1fr; align-items: center; gap: 0 10px; }
+.range label { color: var(--soft); font-size: 14px; }
+.pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.pills button { padding-inline: 12px; font-size: 14px; }
+.pills button[aria-pressed="true"] { border-color: var(--green); background: var(--tint); }
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.rows li:last-child { border-bottom: 0; }
+.rows b, .rows span { display: block; }
+.rows span { color: var(--soft); font-size: 14px; }
+.rows div:first-child { flex: 1 1 150px; }
+.rows div + div { text-align: right; }
+.rows div + div b { font: 600 16px/1.5 var(--mono); }
+.rows div + div ~ button { flex-basis: 100%; }
 
 .groups { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
 .groups button { background: none; color: var(--soft); border: 1px solid var(--line); min-height: 44px; padding: 0 16px; font-weight: 500; }

@@ -16,6 +16,6 @@ cast rpc --rpc-url $RPC anvil_setCode 0x7109709ECfa91a80626fF3989D68f67F5b1DD12D
 OUT=$(cd ../contracts && export FOUNDRY_PROFILE=quick && PLANT_STACK=true forge test --match-path "test/local/*" >&2 &&
   forge script script/DeployLocal.s.sol --rpc-url $RPC --private-key $KEY --broadcast)
 PRECISION=$(awk '/PRECISION/{print $2}' <<<"$OUT") ORACLE=$(awk '/ORACLE/{print $2}' <<<"$OUT")
-flock /tmp/torque-signal-build env VITE_NETWORK=local VITE_RPC_URL=$RPC VITE_PRECISION=$PRECISION VITE_ORACLE=$ORACLE node_modules/.bin/vite build --outDir dist-local-$PORT --logLevel warn
+flock /tmp/torque-signal-build env VITE_PRECISION_BEFORE= VITE_ORACLE_BEFORE= VITE_NETWORK=local VITE_RPC_URL=$RPC VITE_PRECISION=$PRECISION VITE_ORACLE=$ORACLE node_modules/.bin/vite build --outDir dist-local-$PORT --logLevel warn
 python3 -m http.server $WEB --bind 127.0.0.1 --directory dist-local-$PORT >/dev/null 2>&1 & sleep 1
 if [ -n "${SERVE:-}" ]; then echo "$SITE is up; Ctrl-C to stop"; wait; else node e2e/$TEST.mjs; fi

@@ -59,21 +59,21 @@ try {
   await noSidewaysScroll(a, "phone create");
   await a.getByRole("button", { name: "Open the prediction" }).click();
   await settle(a, a.getByRole("heading", { name: "What share of voters will choose Alpha?" }));
-  await a.getByRole("heading", { name: "Make your prediction" }).waitFor();
+  await a.fill("#guess", "");
   const url = a.url();
   console.log("prediction opened");
 
   await sponsor.goto(url);
-  await sponsor.getByRole("heading", { name: "You can't play here" }).waitFor();
+  await sponsor.getByText("This wallet gives the answer, so it can't bet here.").waitFor();
 
   await a.fill("#guess", "75");
-  await a.getByText("Earns something if the answer is between 65% and 85%.").waitFor();
+  await a.getByText("65% to 85%").waitFor();
   const play = async (page, at, guess, stake) => {
     if (page.url() !== at) await page.goto(at);
     await page.fill("#guess", guess);
     await page.fill("#guess-amount", stake);
-    await page.getByRole("button", { name: "Place private prediction" }).click();
-    await settle(page, page.getByText(/^You predicted /));
+    await page.getByRole("button", { name: "Place bet" }).click();
+    await settle(page, page.getByText(/^You bet /));
   };
   await Promise.all([play(a, url, "75", "100"), play(b, url, "71", "200"), play(c, url, "90", "100")]);
   await b.shot("predict-open");
@@ -101,11 +101,10 @@ try {
   };
   const back = async (page, amount, change) => {
     await page.reload();
-    await page.getByRole("button", { name: "Show my prediction" }).click();
-    await page.getByRole("cell", { name: `${amount} USDC`, exact: true }).first().waitFor();
-    await page.getByRole("cell", { name: `${change} USDC`, exact: true }).waitFor();
-    await page.getByRole("button", { name: "Collect my payout" }).click();
-    await settle(page, page.getByText("You've been paid in full."));
+    await page.getByRole("button", { name: "Show my numbers" }).click();
+    await page.locator(".rows li", { hasText: `${amount} USDC` }).filter({ hasText: `${change} USDC` }).waitFor();
+    await page.getByRole("button", { name: "Collect payout" }).click();
+    await settle(page, page.getByText("Paid in full"));
   };
   const before = await holds(a);
   await a.goto(url);
@@ -153,7 +152,7 @@ try {
   await sponsor.shot("predict-create-named");
   await sponsor.getByRole("button", { name: "Open the prediction" }).click();
   await settle(sponsor, sponsor.getByRole("heading", { name: "What will our TVL be on Friday?" }));
-  await sponsor.getByRole("heading", { name: "You can't play here" }).waitFor();
+  await sponsor.getByText("This wallet gives the answer, so it can't bet here.").waitFor();
   const tvl = sponsor.url();
   // 5.0B, 5.2B and 7B against 5.2B, with a tenth of the answer as the cutoff.
   await Promise.all([play(a, tvl, "5,000,000,000", "100"), play(b, tvl, "5200000000", "100"), play(c, tvl, "7000000000", "100")]);
@@ -182,7 +181,7 @@ try {
   await sponsor.fill("#bonus", "25");
   await sponsor.getByRole("button", { name: "Open the prediction" }).click();
   await settle(sponsor, sponsor.getByRole("heading", { name: "How many people will come?" }));
-  await sponsor.getByRole("heading", { name: "You can't play here" }).waitFor();
+  await sponsor.getByText("This wallet gives the answer, so it can't bet here.").waitFor();
   const few = sponsor.url();
   await play(b, few, "120", "50");
   await skip(2 * 86400 + 60);
@@ -191,8 +190,8 @@ try {
   await sponsor.getByRole("button", { name: "Post it, this is final" }).click();
   await settle(sponsor, sponsor.getByText("This prediction was called off."));
   await b.reload();
-  await b.getByRole("button", { name: "Take my stake back" }).click();
-  await settle(b, b.getByText("You've been paid in full."));
+  await b.getByRole("button", { name: "Take stake back" }).click();
+  await settle(b, b.getByText("Paid in full"));
   await sponsor.reload();
   await sponsor.getByRole("button", { name: "Take my bonus back" }).click();
   await sponsor.getByRole("button", { name: "Take my bonus back" }).waitFor({ state: "detached" });
