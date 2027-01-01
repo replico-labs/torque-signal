@@ -55,8 +55,12 @@ if (flag("check")) {
 
 const transport = http(RPC, { batch: true, retryCount: 6, retryDelay: 800 });
 const chain = createPublicClient({ chain: bscTestnet, transport, batch: { multicall: { batchSize: 8192 } }, pollingInterval: 1000 });
-const account = process.env.BOT_KEY ? privateKeyToAccount(process.env.BOT_KEY.trim()) : null;
-if (!account && !DRY) { console.error("Set BOT_KEY to a wallet with a little test BNB, or use --dry."); process.exit(1); }
+// Wallets copy the key with or without 0x in front. Never print it.
+const key = (process.env.BOT_KEY ?? "").trim().replace(/^["']|["']$/g, "").replace(/^0x/i, "");
+const stop = (why) => { console.error(process.env.GITHUB_ACTIONS ? `::error::${why}` : why); process.exit(1); };
+if (!key && !DRY) stop("BOT_KEY is missing. Set it to the private key of a wallet with a little test BNB, or use --dry.");
+if (key && !/^[0-9a-f]{64}$/i.test(key)) stop(key.length === 40 ? "BOT_KEY is a wallet address. It has to be the private key." : `BOT_KEY isn't a private key: that's 64 characters from 0-9 and a-f, and this has ${key.length}.`);
+const account = key ? privateKeyToAccount(`0x${key}`) : null;
 const wallet = account && createWalletClient({ account, chain: bscTestnet, transport });
 // Markets this bot is responsible for: its own, and those opened by wallets listed
 // in ALSO, such as an earlier bot. Anyone else could put our labels on theirs.
