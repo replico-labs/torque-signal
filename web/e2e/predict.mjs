@@ -48,6 +48,7 @@ try {
   await a.fill("#predict-title", "What share of voters will choose Alpha?");
   await a.fill("#predict-details", "The final count on the voting page.");
   await a.fill("#unit", "%");
+  await a.selectOption("#answerer", "wallet");
   await a.fill("#judge", accounts[1]);
   await a.fill("#predict-closes", date(3));
   await a.fill("#answers", date(4));
@@ -144,6 +145,7 @@ try {
   await sponsor.goto(`${SITE}/#/new`);
   await sponsor.fill("#predict-title", "What will our TVL be on Friday?");
   await sponsor.fill("#predict-details", "The average on our dashboard from 12:00 to 18:00 UTC.");
+  await sponsor.selectOption("#answerer", "wallet");
   await sponsor.fill("#decimals", "0");
   await sponsor.fill("#predict-closes", on(1));
   await sponsor.fill("#answers", on(2));
@@ -173,6 +175,7 @@ try {
   await sponsor.goto(`${SITE}/#/new`);
   await sponsor.fill("#predict-title", "How many people will come?");
   await sponsor.fill("#unit", "people");
+  await sponsor.selectOption("#answerer", "wallet");
   await sponsor.fill("#decimals", "0");
   await sponsor.fill("#predict-closes", day(1));
   await sponsor.fill("#answers", day(2));
@@ -196,10 +199,62 @@ try {
   assert.equal(await sponsor.locator("aside .error").count(), 0);
   console.log("too few players means refunds");
 
+  // The open oracle: a wrong answer is challenged, and two of three council members decide.
+  const fourth = await clock();
+  const at = (n) => { const t = fourth + n * 86400000; return new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+  await sponsor.goto(`${SITE}/#/new`);
+  await sponsor.fill("#predict-title", "How many goals this weekend?");
+  await sponsor.selectOption("#group", "sports");
+  await sponsor.fill("#unit", "goals");
+  await sponsor.fill("#decimals", "0");
+  await sponsor.fill("#predict-closes", at(1));
+  await sponsor.fill("#answers", at(2));
+  await sponsor.fill("#predict-crowd", "3");
+  await sponsor.getByRole("button", { name: "Open the prediction" }).click();
+  await settle(sponsor, sponsor.getByRole("heading", { name: "How many goals this weekend?" }));
+  const goals = sponsor.url();
+  await Promise.all([play(a, goals, "30", "100"), play(b, goals, "31", "100"), play(c, goals, "50", "100")]);
+  await skip(2 * 86400 + 60);
+  const report = async (page, open, number, name) => {
+    await page.goto(goals);
+    await page.reload();
+    if (open) await page.getByText("That's wrong").click();
+    await page.fill("#oracle-answer", number);
+    await page.fill("#oracle-proof", "https://example.com/results");
+    await page.getByRole("button", { name }).click();
+  };
+  await report(a, false, "30", "Propose it"); // a player can't
+  await a.getByText("This wallet played, so it can't decide the answer.").waitFor();
+  problems.splice(0, problems.length, ...problems.filter((p) => !p.includes("HasPlayed")));
+  await report(sponsor, false, "50", "Propose it");
+  await settle(sponsor, sponsor.getByRole("heading", { name: "Proposed: 50 goals" }));
+  const d = await person("challenger", accounts[5], PHONE);
+  await report(d, true, "30", "Challenge it");
+  await settle(d, d.getByRole("heading", { name: "The answer is disputed" }));
+  await d.shot("oracle-disputed-phone");
+  await noSidewaysScroll(d, "phone dispute");
+  for (const seat of [6, 7]) {
+    const member = await person(`council ${seat}`, accounts[seat]);
+    await member.goto(goals);
+    await member.fill("#oracle-answer", "30");
+    if (seat === 6) await member.shot("oracle-vote");
+    await member.getByRole("button", { name: "Vote" }).click();
+    if (seat === 7) await settle(member, member.getByRole("button", { name: "Count and pay out" }));
+    else await member.waitForFunction(() => document.querySelector("#oracle-answer")?.value === "");
+  }
+  await d.reload();
+  await d.getByRole("button", { name: "Count and pay out" }).click();
+  await settle(d, d.getByRole("heading", { name: "The answer is 30 goals" }));
+  await settle(d, d.getByText("The pot, USDC", { exact: true }));
+  console.log("a wrong answer was challenged, and the council put it right");
+
   // Old addresses land on the home page.
   await sponsor.goto(`${SITE}/#/m/0x0000000000000000000000000000000000000001`);
   await sponsor.getByText("Answer: 75%").waitFor();
   await sponsor.shot("home");
+  await sponsor.getByRole("button", { name: /^Sports/ }).click();
+  await sponsor.getByText("How many goals this weekend?").waitFor();
+  assert.equal(await sponsor.locator(".markets li").count(), 1, "only sports are left");
   await a.goto(`${SITE}/`);
   await a.getByText("Answer: 75%").waitFor();
   await a.shot("home-phone");

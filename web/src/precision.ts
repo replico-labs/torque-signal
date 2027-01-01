@@ -1,20 +1,48 @@
 import { formatUnits, parseUnits, type Address, type Hex } from "viem";
 import { client, cTokenAbi } from "./chain";
-import { precisionAbi, precisionFactoryAbi } from "./abi";
-import { FEEDS, PRECISION } from "./config";
+import { oracleAbi, precisionAbi, precisionFactoryAbi } from "./abi";
+import { FEEDS, ORACLE, PRECISION } from "./config";
 
 export const STAGES = ["Open", "Waiting", "Scoring", "Counting", "Settled", "Void"] as const;
 /** In the contract's order. "Signal" reads an opportunity market, which this site no longer has. */
 export const SOURCES = ["Named", "Signal", "Feed"] as const;
 const PERFECT = 10_000n;
 
+export const GROUPS = { crypto: "Crypto", stocks: "Stocks", fx: "FX", weather: "Weather", tech: "Tech", sports: "Sports", other: "Other" };
+export type Group = keyof typeof GROUPS;
+// The first ones opened before there were groups.
+const EARLY: Record<string, Group> = { naira: "fx", lagos: "weather", quakes: "weather", viem: "tech", "bsc-tvl": "crypto", "bsc-dex": "crypto", "cake-fees": "crypto" };
+const groupOf = (j: { group?: unknown; recipe?: unknown }, feed: boolean): Group =>
+  typeof j.group === "string" && Object.hasOwn(GROUPS, j.group) ? (j.group as Group)
+    : typeof j.recipe === "string" && Object.hasOwn(EARLY, j.recipe) ? EARLY[j.recipe] : feed ? "crypto" : "other";
+
 export interface Precision {
-  address: Address; title: string; details: string; creator: Address; stage: (typeof STAGES)[number]; now: number;
+  address: Address; group: Group; title: string; details: string; creator: Address; stage: (typeof STAGES)[number]; now: number;
   unit: string; source: (typeof SOURCES)[number]; from: Address; decimals: number;
   openedAt: number; closesAt: number; answerAt: number; resolveBy: number; relative: boolean; cutoff: bigint;
   minStake: bigint; maxStake: bigint; bonus: bigint; crowd: number; players: number; joinTimes: readonly number[];
   answer: bigint | null; reach: bigint; scored: number; staked: bigint; points: bigint; people: number; bonusWithdrawn: boolean;
+  link: string | null; oracle: null | Oracle;
   me: null | { played: boolean; claimed: boolean; may: boolean; operator: boolean; guess: Hex; stake: Hex; points: Hex };
+}
+
+export interface Oracle {
+  status: "None" | "Proposed" | "Disputed" | "Final" | "Expired"; proposer: Address; challenger: Address; value: bigint; counter: bigint;
+  challengeBy: number; proposeBy: number; bond: bigint; council: number; threshold: number; onCouncil: boolean;
+}
+
+async function loadOracle(market: Address, resolveBy: number, account?: Address): Promise<Oracle> {
+  const read = <T,>(functionName: string, args: readonly unknown[] = []) =>
+    client.readContract({ address: ORACLE, abi: oracleAbi, functionName, args } as never) as Promise<T>;
+  const [[status, proposer, challenger, value, counter, at], window, councilTime, bond, council, threshold] = await Promise.all([
+    read<[number, Address, Address, bigint, bigint, number]>("answers", [market]), read<number>("window"), read<number>("councilTime"),
+    read<bigint>("bond"), read<Address[]>("council"), read<bigint>("threshold"),
+  ]);
+  return {
+    status: (["None", "Proposed", "Disputed", "Final", "Expired"] as const)[status], proposer, challenger, value, counter,
+    challengeBy: at + window, proposeBy: resolveBy - window - councilTime, bond, council: council.length, threshold: Number(threshold),
+    onCouncil: council.some((c) => c.toLowerCase() === account?.toLowerCase()),
+  };
 }
 
 interface RawConfig {
@@ -36,21 +64,27 @@ export async function loadPrecision(address: Address, token?: Address, account?:
     ]) : null,
     client.getBlock(),
   ]);
-  let title = c.metadata, details = "";
+  let title = c.metadata, details = "", link: string | null = null, group = groupOf({}, SOURCES[c.source] === "Feed");
   try {
     const j = JSON.parse(c.metadata);
     if (typeof j?.title === "string") { title = j.title; details = typeof j.details === "string" ? j.details : ""; }
+    group = groupOf(j ?? {}, SOURCES[c.source] === "Feed");
+    if (typeof j?.link === "string" && URL.canParse(j.link) && new URL(j.link).protocol === "https:") link = j.link;
   } catch { /* plain text */ }
+  const oracle = SOURCES[c.source] === "Named" && ORACLE && c.from.toLowerCase() === ORACLE.toLowerCase() ? await loadOracle(address, c.resolveBy, account) : null;
   return {
-    address, ...c, title, details, creator, stage: STAGES[stage], source: SOURCES[c.source], openedAt, joinTimes, players: joinTimes.length,
+    address, ...c, group, title, details, link, oracle, creator, stage: STAGES[stage], source: SOURCES[c.source], openedAt, joinTimes, players: joinTimes.length,
     answer: answered ? answer : null, reach, scored: Number(scored), staked, points, people, bonusWithdrawn, now: Number(block.timestamp),
     me: me && { played: me[0], claimed: me[1], may: me[2], operator: me[3], guess: me[4][0], stake: me[4][1], points: me[4][2] },
   };
 }
 
-export async function listPrecision(limit = 30): Promise<Precision[]> {
+/** Open ones first, soonest to close at the top; then the rest, newest first. Finished ones nobody played are left out. */
+export async function listPrecision(limit = 200): Promise<Precision[]> {
   const page = await client.readContract({ address: PRECISION, abi: precisionFactoryAbi, functionName: "getMarkets", args: [0n, BigInt(limit)] });
-  return (await Promise.all(page.map((a) => loadPrecision(a)))).filter((p) => p.source !== "Signal");
+  const all = (await Promise.all(page.map((a) => loadPrecision(a)))).filter((p) => p.source !== "Signal");
+  const open = all.filter((p) => p.stage === "Open").sort((a, b) => a.closesAt - b.closesAt);
+  return [...open, ...all.filter((p) => p.stage !== "Open" && p.players > 0)];
 }
 
 /** A market's number with its unit: "41.3%", "612.40 USD". */

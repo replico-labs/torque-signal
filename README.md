@@ -12,6 +12,7 @@ Built on [Zama Protocol](https://www.zama.org) (FHEVM) for BNB Smart Chain testn
 |---|---|
 | Factory | [`0xda937cF2767e7C85839943679f5035308845cb11`](https://testnet.bscscan.com/address/0xda937cF2767e7C85839943679f5035308845cb11) |
 | Market implementation | [`0x63dEbb979350C582cbb60DCC2aD9f67fc24c59E2`](https://testnet.bscscan.com/address/0x63dEbb979350C582cbb60DCC2aD9f67fc24c59E2) |
+| Answer oracle | [`0x3c877cea51a666b24C4AB09fe136eDf405D71010`](https://testnet.bscscan.com/address/0x3c877cea51a666b24C4AB09fe136eDf405D71010) |
 | cUSDC (Zama's cUSDCMock) | [`0xbD875FBC6048461f703691793049Da082CeF9e78`](https://testnet.bscscan.com/address/0xbD875FBC6048461f703691793049Da082CeF9e78) |
 
 ## Why it has to be private
@@ -40,7 +41,47 @@ For example, with a cutoff of 10 points, an answer of 75% and 40 USDC added by t
 | The number | Who supplies it | Who is trusted |
 |---|---|---|
 | **A price** (BNB or BTC in USD on the site) | the first Chainlink round at or after the agreed time; anyone can submit it and the contract checks it. Testnet feeds can take half an hour to update | Chainlink |
-| **Any other number**, such as TVL or volume | a wallet named when the prediction opens, which can't play | that wallet |
+| **Any other number**, through the open oracle | anyone who didn't play proposes it, and others can challenge it | that someone checks, and the council if they disagree |
+| **Any other number**, the simple way | a wallet named when the prediction opens, which can't play | that wallet |
+
+### The open oracle
+
+`AnswerOracle` brings in numbers no price feed carries: TVL, trading volume, exchange rates, sports results, election shares.
+
+1. Once the answer is due, anyone proposes it with a link to the source and a deposit of 100 test USDC.
+2. For one hour, anyone can challenge it with a different number and the same deposit.
+3. **No challenge:** it's final, and the deposit goes back.
+4. **Challenged:** a council votes on the right number. Whoever was wrong loses their deposit to the other.
+5. **No decision in time:** both deposits go back and every player is refunded.
+
+A wallet that played can't propose or vote, and nobody votes on their own dispute. The council's members are fixed when the oracle is deployed, and more than half must agree. **On testnet it's a single wallet of ours for now**, so disputes are only as neutral as we are.
+
+### The bot
+
+`web/bot/run.mjs` keeps predictions going. It opens the next one for everything listed in `web/bot/sources.mjs`, proposes answers from the source, challenges proposals that don't match it, and finishes the counting. It keeps no files, so it can stop and carry on anywhere.
+
+| Group | What it asks | Source |
+|---|---|---|
+| **Crypto** | prices of BNB, BTC, ETH, XRP, DOGE, ADA, LINK, LTC, DOT and CAKE | Chainlink, no oracle needed |
+| | price of SOL; TVL of five chains, Aave and Lido; exchange volume; PancakeSwap and Uniswap fees | DefiLlama |
+| **Stocks** | closing price of Apple, Nvidia, Tesla, Microsoft, Amazon, Google, Meta and Coinbase | Chainlink on BNB Chain mainnet |
+| **FX** | the dollar in naira, cedis, shillings, rand, Egyptian pounds, yen, rupees and reais; the euro and pound in dollars | currency-api open dataset |
+| **Weather** | highest temperature in Lagos, Nairobi, Cairo, Johannesburg, London, Dubai, New York and Sydney | Open-Meteo |
+| | earthquakes of 4.5 or stronger | US Geological Survey |
+| **Tech** | downloads of viem, React, TypeScript and OpenAI's library | npm |
+| **Sports** | goals, corners and yellow cards in big Premier League, La Liga, Serie A and Bundesliga matches | football-data.co.uk |
+
+BNB, BTC, ETH and SOL prices are asked daily, and matches as they're listed, usually a few days ahead. The rest are weekly, on different days. Groups come from the prediction's own details, so whoever opens one chooses its group.
+
+```bash
+cd web && node bot/run.mjs --check
+```
+
+That reads every source without a wallet. `--dry` shows what it would do. With `BOT_KEY` set it does one round, and `--every=15` repeats every 15 minutes.
+
+`.github/workflows/bot.yml` runs it every half hour on GitHub. To turn it on, add a repository secret `BOT_KEY` (the key of a new wallet holding only a little test BNB) and a repository variable `BOT` set to `on`. Do this in one repository only. Opening a prediction costs about 0.00007 BNB. The whole list is roughly 70 to 100 predictions a week, so plan for about 0.02 test BNB a week with settling. When it runs low, the bot stops opening and keeps the rest for paying out. GitHub pauses schedules after 60 days without a commit.
+
+To measure something else, add an entry to `sources.mjs`. Use sources that keep their history, so anyone can check the answer later.
 
 ## Who can see what
 
@@ -68,6 +109,9 @@ The access rules are enforced by Zama's on-chain access control list, not by thi
 ## Known limits
 
 - **A named wallet can lie** or stay silent. Silence means refunds; a lie doesn't.
+- **The open oracle needs someone watching.** A wrong answer nobody challenges within the hour becomes final. The bot watches only the predictions it opened.
+- **A council can be wrong, slow or biased.** Someone about to lose could also raise a dispute hoping the council won't decide in time, which would refund everyone.
+- **The oracle can't link wallets.** Someone can play from one and propose or vote from another.
 - **A price can be pushed** around the agreed time.
 - **Small games say more.** With three players, two of them comparing notes can work out the third's stake and score from the totals.
 - **Converting money is public.** The website converts to cUSDC in rounded thousands, because an exact match would give a stake away.
@@ -96,7 +140,11 @@ The second command starts a local chain with Zama's cleartext test stack, which 
 cd contracts && forge script script/DeployPrecision.s.sol --rpc-url bnb_smart_chain_testnet --private-key $PRIVATE_KEY --broadcast
 ```
 
-Put the printed factory address in `web/.env.production` as `VITE_PRECISION`, then:
+```bash
+PRECISION=0x… COUNCIL=0x…,0x…,0x… THRESHOLD=2 forge script script/DeployOracle.s.sol --rpc-url bnb_smart_chain_testnet --private-key $PRIVATE_KEY --broadcast
+```
+
+Put the printed factory and oracle addresses in `web/.env.production` as `VITE_PRECISION` and `VITE_ORACLE`, then:
 
 ```bash
 cd web && npm run build
@@ -125,6 +173,8 @@ Torque Signal began as private opportunity markets: a sponsor asks a question, p
 
 - `contracts/src/PrecisionMarket.sol`: one prediction: entries, answer, scoring, payouts
 - `contracts/src/PrecisionMarketFactory.sol`: opens them and lists them
+- `contracts/src/AnswerOracle.sol`: proposals, challenges and the council
 - `contracts/src/OpportunityMarketV2.sol`, `MarketAnalytics.sol`, `MarketBase.sol`, `OpportunityMarketV2Factory.sol`: the earlier opportunity markets
-- `contracts/test`: 69 tests, 19 of them for predictions
+- `contracts/test`: 81 tests, 31 of them for predictions and the oracle
+- `web/bot`: the bot and what it measures
 - `web/src`: the website (React, viem, Zama SDK)

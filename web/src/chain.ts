@@ -7,7 +7,7 @@ import { ZamaSDK } from "@zama-fhe/sdk";
 import { createConfig } from "@zama-fhe/sdk/viem";
 import { chain, DECIMALS, fheChain, LOCAL, RPC } from "./config";
 
-export const client = createPublicClient({ chain, transport: http(RPC, { batch: true }), pollingInterval: 1000 });
+export const client = createPublicClient({ chain, transport: http(RPC, { batch: true }), batch: LOCAL ? undefined : { multicall: { batchSize: 8192 } }, pollingInterval: 1000 });
 
 export const erc20Abi = parseAbi([
   "function balanceOf(address) view returns (uint256)",
@@ -91,6 +91,15 @@ export async function send(s: Session, address: Address, abi: Abi | readonly unk
 
 const REASONS: Record<string, string> = {
   WrongPhase: "This step isn't available at the market's current stage. Reload to see where it is.",
+  WrongStatus: "Someone has already done this step. Reload to see where it is.",
+  NotDue: "It's too early for this step.",
+  WindowOver: "The time to challenge this answer has passed.",
+  WindowOpen: "People can still challenge this answer. Try again once that time is over.",
+  TooLateToPropose: "It's too close to the deadline for a new answer. Everyone will be refunded instead.",
+  SameNumber: "That's the number already proposed. A challenge needs a different one.",
+  OutOfRange: "That number is too large for this market.",
+  OnlyCouncil: "Only council members who aren't part of this dispute can vote.",
+  HasPlayed: "This wallet played, so it can't decide the answer.",
   NothingToClaim: "There's nothing left for you to claim here.",
   BadConfig: "Some of these settings aren't allowed. Check the dates and amounts.",
   CannotPlay: "This wallet gives the answer, so it can't play here.",

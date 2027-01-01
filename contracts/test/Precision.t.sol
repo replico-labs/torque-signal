@@ -24,13 +24,14 @@ interface IACLReader {
     function isAllowedForDecryption(bytes32 handle) external view returns (bool);
 }
 
-contract PrecisionTest is MarketTestBase {
+/// @dev Players, entries and payouts, shared with the oracle's tests.
+abstract contract PrecisionBase is MarketTestBase {
     PrecisionMarketFactory internal pools;
     Pool internal p;
     address internal maker = makeAddr("maker");
     address internal judge = makeAddr("judge");
 
-    function setUp() public override {
+    function setUp() public virtual override {
         super.setUp();
         _deploy(6);
         pools = new PrecisionMarketFactory(address(new Pool()), factory);
@@ -140,6 +141,9 @@ contract PrecisionTest is MarketTestBase {
     //////////////////////////////////////////////////////////////*/
 
     /// The worked example: 40% is right, and the cutoff is 20 points.
+}
+
+contract PrecisionTest is PrecisionBase {
     function test_CloserPaysMore() public {
         Pool.Config memory c = _named();
         c.cutoff = 20_00;

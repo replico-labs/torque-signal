@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { isAddress, parseEventLogs, zeroAddress, type Address, type Hex } from "viem";
 import { Field, Status, until, useAction, useApp, when, type Action } from "./app-context";
 import { client, cTokenAbi, money, reveal, send, short, units, type Session } from "./chain";
-import { precisionAbi, precisionFactoryAbi } from "./abi";
-import { EXPLORER, FEEDS, PRECISION } from "./config";
+import { oracleAbi, precisionAbi, precisionFactoryAbi } from "./abi";
+import { EXPLORER, FEEDS, ORACLE, PRECISION } from "./config";
 import { approvePublic, ensurePrivate } from "./Funds";
 import {
-  closeness, feedName, figure, firstRoundAt, latestPrice, listPrecision, loadPrecision, multiple, parseFigure, payout, reachAt, reachText, SOURCES, type Precision,
+  closeness, feedName, figure, firstRoundAt, GROUPS, latestPrice, listPrecision, loadPrecision, multiple, parseFigure, payout, reachAt, reachText, SOURCES, type Group, type Oracle, type Precision,
 } from "./precision";
 
 const DAY = 86400000;
@@ -24,13 +24,15 @@ function status(p: Precision): string {
 export function PrecisionHome() {
   const [list, setList] = useState<Precision[] | null>(null);
   const [error, setError] = useState(false);
+  const [group, setGroup] = useState<Group | null>(null);
+  const groups = (Object.keys(GROUPS) as Group[]).filter((g) => list?.some((p) => p.group === g));
   useEffect(() => { listPrecision().then(setList, () => setError(true)); }, []);
   return (
     <>
       <section className="hero band">
         <div>
           <h1>Predict the exact number. Closest gets the most.</h1>
-          <p>Prices, TVL, trading volume. Put a stake behind one number, and the closer you are, the more of the pot you get. Your number stays encrypted, so nobody can copy it.</p>
+          <p>Crypto, stocks, currencies, weather, football. Put a stake behind one number, and the closer you are, the more of the pot you get. Your number stays encrypted, so nobody can copy it.</p>
           <a className="button" href="#/new">Open a prediction</a>
         </div>
         <figure className="views">
@@ -45,10 +47,15 @@ export function PrecisionHome() {
         {error && <p className="error">Couldn't load the predictions. Reload to try again.</p>}
         {!list && !error && <p className="empty">Loading predictions…</p>}
         {list?.length === 0 && <p className="empty">No predictions yet. Open the first one.</p>}
-        <ul className="markets">{list?.map((p) => (
+        {groups.length > 1 && <div className="groups" role="group" aria-label="Show">
+          {[null, ...groups].map((g) => <button key={g ?? "all"} type="button" aria-pressed={group === g} onClick={() => setGroup(g)}>
+            {g ? GROUPS[g] : "All"} <span>{list!.filter((p) => !g || p.group === g).length}</span>
+          </button>)}
+        </div>}
+        <ul className="markets">{list?.filter((p) => !group || p.group === group).map((p) => (
           <li key={p.address}><a href={`#/predict/${p.address}`}>
             <strong>{p.title}</strong>
-            <span className="meta">{p.source === "Feed" ? "From a price feed" : "Answered by a named wallet"}, {p.players} {p.players === 1 ? "player" : "players"}</span>
+            <span className="meta">{GROUPS[p.group]}. {p.source === "Feed" ? "From a price feed" : p.oracle ? "Open oracle" : "Answered by a named wallet"}, {p.players} {p.players === 1 ? "player" : "players"}</span>
             <span className="pool">{p.bonus ? `+${money(p.bonus)} USDC` : ""}</span>
             <span className={`stage ${p.stage}`}>{status(p)}</span>
           </a></li>
@@ -97,6 +104,7 @@ export function PrecisionPage({ address }: { address: Address }) {
       <header>
         <h1>{p.title}</h1>
         {p.details && <p className="details">{p.details}</p>}
+        {p.link && <p><a href={p.link} target="_blank" rel="noreferrer noopener">See the source on {new URL(p.link).hostname.replace(/^www\./, "")}</a></p>}
         <p className="meta">{EXPLORER ? <a href={`${EXPLORER}/address/${p.address}`}>{short(p.address)}</a> : short(p.address)}, opened by {account?.toLowerCase() === p.creator.toLowerCase() ? "you" : short(p.creator)}</p>
       </header>
       {p.stage === "Void" ? <p className="notice">This prediction was called off. Everyone who played can take their whole stake back.</p>
@@ -122,6 +130,7 @@ function Origin({ p }: { p: Precision }) {
   if (p.source === "Feed") return feedName(p.from)
     ? <p>The first Chainlink {feedName(p.from)} price at or after {when(p.answerAt)}. Anyone can bring it in, and the contract checks it's the right one.</p>
     : <p className="error">A price contract this site doesn't know, {short(p.from)}. It could report anything, so only play if you trust it.</p>;
+  if (p.oracle) return <p>Anyone who didn't play can propose the answer with a {money(p.oracle.bond)} USDC deposit. Others can challenge it the same way. If someone does, {p.oracle.council === 1 ? "one council wallet decides" : `a council decides, with ${p.oracle.threshold} of ${p.oracle.council} wallets agreeing`}, and whoever was wrong loses their deposit. With no final answer by {when(p.resolveBy)}, everyone gets their stake back.</p>;
   return <p>The wallet {short(p.from)} posts it. You're trusting them to be honest. If they haven't answered by {when(p.resolveBy)}, everyone gets their stake back.</p>;
 }
 
@@ -311,6 +320,7 @@ function Finish({ p, action, reload }: Props) {
 
   if (p.stage === "Waiting" && late) return <section className="panel"><h3>No answer came</h3><p>The deadline has passed, so anyone can release every stake.</p>{refund}</section>;
   if (p.stage === "Waiting" && !due) return <p className="hint">The answer is due {when(p.answerAt)}.</p>;
+  if (p.stage === "Waiting" && p.oracle) return <OraclePanel p={p} o={p.oracle} action={action} go={go} />;
   if (p.stage === "Waiting" && p.source === "Named") return resolver ? (
     <section className="panel">
       <h3>Post the answer</h3>
@@ -344,6 +354,63 @@ function Finish({ p, action, reload }: Props) {
   return null;
 }
 
+type Go = (work: (s: Session, step: (t: string) => void) => Promise<void>) => () => Promise<void>;
+
+/** Proposing, challenging and settling an answer that no price feed carries. */
+function OraclePanel({ p, o, action, go }: { p: Precision; o: Oracle; action: Action; go: Go }) {
+  const { token } = useApp();
+  const [text, setText] = useState("");
+  const [proof, setProof] = useState("");
+  const say = (v: bigint) => figure(v, p);
+  const put = (fn: "propose" | "challenge" | "vote") => go(async (s, step) => {
+    const v = parseFigure(text, p.decimals);
+    if (fn !== "vote") await approvePublic(s, token, ORACLE, o.bond, step);
+    step(`Confirm ${say(v)} in your wallet…`);
+    await send(s, ORACLE, oracleAbi, fn, fn === "vote" ? [p.address, v] : [p.address, v, proof.trim()]);
+    setText("");
+  });
+  const number = <Field id="oracle-answer" label={`The number${p.unit ? `, in ${p.unit}` : ""}`}><input id="oracle-answer" inputMode="decimal" value={text} onChange={(e) => setText(e.target.value)} /></Field>;
+  const evidence = <Field id="oracle-proof" label="Where you read it"><input id="oracle-proof" value={proof} maxLength={300} placeholder="A link others can check" onChange={(e) => setProof(e.target.value)} /></Field>;
+  const button = (label: string, fn: "propose" | "challenge" | "vote", ready = true) => <button disabled={action.busy || !text.trim() || !ready} onClick={put(fn)}>{label}</button>;
+
+  if (o.status === "None") return p.now > o.proposeBy ? <p className="hint">Nobody proposed an answer in time. After {when(p.resolveBy)}, everyone can be refunded.</p> : (
+    <section className="panel">
+      <h3>Propose the answer</h3>
+      <p>Your {money(o.bond)} USDC deposit comes back if nobody proves you wrong.</p>
+      {number}{evidence}{button("Propose it", "propose", proof.trim() !== "")}
+    </section>
+  );
+  if (o.status === "Proposed" && p.now >= o.challengeBy) return (
+    <section className="panel">
+      <h3>Proposed: {say(o.value)}</h3>
+      <p>Nobody challenged it in time. Anyone can make it final.</p>
+      <button disabled={action.busy} onClick={go(async (s, step) => { step("Confirm in your wallet…"); await send(s, ORACLE, oracleAbi, "finalize", [p.address]); })}>Make it final</button>
+    </section>
+  );
+  if (o.status === "Proposed") return (
+    <section className="panel">
+      <h3>Proposed: {say(o.value)}</h3>
+      <p>By {short(o.proposer)}. It becomes final at {when(o.challengeBy)} unless someone challenges it.</p>
+      <details>
+        <summary>That's wrong</summary>
+        <p>Put down {money(o.bond)} USDC behind the right number. If the council agrees with you, you get it back plus theirs. If not, you lose it.</p>
+        {number}{evidence}{button("Challenge it", "challenge", proof.trim() !== "")}
+      </details>
+    </section>
+  );
+  if (o.status === "Disputed") return (
+    <section className="panel">
+      <h3>The answer is disputed</h3>
+      <table><tbody>
+        <tr><td>{short(o.proposer)} says</td><td>{say(o.value)}</td></tr>
+        <tr><td>{short(o.challenger)} says</td><td>{say(o.counter)}</td></tr>
+      </tbody></table>
+      {o.onCouncil ? <><p>You're on the council. Check the source and give the right number, which can be a third one.</p>{number}{button("Vote", "vote")}</> : <p className="hint">The council is deciding, by {when(p.resolveBy)}.</p>}
+    </section>
+  );
+  return null;
+}
+
 /*//////////////////////////////////////////////////////////////
                                OPENING ONE
 //////////////////////////////////////////////////////////////*/
@@ -356,8 +423,10 @@ export function PrecisionCreate() {
   const [price, setPrice] = useState<bigint | null>(null);
   const [title, setTitle] = useState("");
   const [details, setDetails] = useState("");
+  const [group, setGroup] = useState<Group>("crypto");
   const [unit, setUnit] = useState("USD");
   const [decimals, setDecimals] = useState("2");
+  const [open, setOpen] = useState(Boolean(ORACLE));
   const [judge, setJudge] = useState("");
   const [closes, setCloses] = useState(() => local(Date.now() + 2 * DAY));
   const [answers, setAnswers] = useState(() => local(Date.now() + 3 * DAY));
@@ -371,7 +440,9 @@ export function PrecisionCreate() {
 
   const relative = source === "Feed" || unit.trim() !== "%"; // shares of 100 are measured in points
   const choose = (s: Precision["source"]) => { setSource(s); setCutoff(s === "Feed" ? "5" : "10"); };
-  const feedTitle = FEEDS.find((f) => f.address === feed)?.name ?? "";
+  const chosen = FEEDS.find((f) => f.address === feed);
+  const feedTitle = chosen?.name ?? "";
+  const feedPlaces = chosen?.decimals ?? 2;
   const auto = source === "Feed" ? `What will ${feedTitle} be on ${answers ? when(secs(answers)) : "…"}?` : "";
   const asked = title.trim() || auto;
 
@@ -391,14 +462,14 @@ export function PrecisionCreate() {
       if (units(min) <= 0n || units(max) < units(min)) throw new Error("The largest stake can't be below the smallest, and both must be above zero.");
       if (units(max) > 2n ** 40n) throw new Error("The largest stake can be up to 1,000,000 USDC.");
       if (!Number.isInteger(Number(crowd)) || Number(crowd) < 3 || Number(crowd) > 1000) throw new Error("The smallest group is 3 people.");
-      const places = source === "Named" ? Number(decimals) : 2;
+      const places = source === "Named" ? Number(decimals) : feedPlaces;
       if (!Number.isInteger(places) || places < 0 || places > 8) throw new Error("Use 0 to 8 decimal places.");
-      const answerer = source === "Feed" ? feed : judge.trim() || s.account;
+      const answerer = source === "Feed" ? feed : open ? ORACLE : judge.trim() || s.account;
       if (!isAddress(answerer) || answerer === zeroAddress) throw new Error("That isn't a wallet address.");
       if (pays > 0n) await approvePublic(s, token, PRECISION, pays, step);
       step("Opening the prediction…");
       const hash = await send(s, PRECISION, precisionFactoryAbi, "createMarket", [{
-        metadata: JSON.stringify({ title: asked, details: details.trim() }),
+        metadata: JSON.stringify({ title: asked, details: details.trim(), group: source === "Feed" ? "crypto" : group }),
         unit: source === "Feed" ? "USD" : unit.trim(),
         source: SOURCES.indexOf(source), from: answerer, metric: 0, option: 0,
         decimals: places, closesAt, answerAt, resolveBy: answerAt + 7 * 86400,
@@ -420,15 +491,20 @@ export function PrecisionCreate() {
           {FEEDS.length > 0 && <label className="check"><input id="from-feed" type="radio" name="source" checked={source === "Feed"} onChange={() => choose("Feed")} /> A price, from Chainlink</label>}
           <label className="check"><input id="from-named" type="radio" name="source" checked={source === "Named"} onChange={() => choose("Named")} /> Any other number, such as TVL or trading volume</label>
         </fieldset>
-        {source === "Feed" && <Field id="feed" label="Price" hint={price !== null ? `Now ${figure(price / 1_000_000n, { decimals: 2, unit: "USD" })} on testnet, which can differ from the real market.` : undefined}><select id="feed" value={feed} onChange={(e) => setFeed(e.target.value)}>{FEEDS.map((f) => <option key={f.address} value={f.address}>{f.name}</option>)}</select></Field>}
+        {source === "Feed" && <Field id="feed" label="Price" hint={price !== null ? `Now ${figure(price / 10n ** BigInt(8 - feedPlaces), { decimals: feedPlaces, unit: "USD" })} on testnet, which can differ from the real market.` : undefined}><select id="feed" value={feed} onChange={(e) => setFeed(e.target.value)}>{FEEDS.map((f) => <option key={f.address} value={f.address}>{f.name}</option>)}</select></Field>}
         <Field id="predict-title" label="Question" hint={auto && !title ? "Leave it empty to use this wording." : undefined}><input id="predict-title" value={title} maxLength={140} placeholder={auto || "What will our TVL be on March 1?"} onChange={(e) => setTitle(e.target.value)} /></Field>
         <Field id="predict-details" label={source === "Named" ? "Exactly how the answer is found" : "Details (optional)"} hint={source === "Named" ? "Name the website, the figure and the time. An average over a few hours is harder to push than one moment." : undefined}><textarea id="predict-details" rows={3} value={details} onChange={(e) => setDetails(e.target.value)} /></Field>
         {source === "Named" && <>
+          <Field id="group" label="Group"><select id="group" value={group} onChange={(e) => setGroup(e.target.value as Group)}>{Object.entries(GROUPS).map(([k, name]) => <option key={k} value={k}>{name}</option>)}</select></Field>
           <div className="pair">
             <Field id="unit" label="Unit"><input id="unit" value={unit} maxLength={12} onChange={(e) => setUnit(e.target.value)} /></Field>
             <Field id="decimals" label="Decimal places"><input id="decimals" type="number" min={0} max={8} value={decimals} onChange={(e) => setDecimals(e.target.value)} /></Field>
           </div>
-          <Field id="judge" label="Wallet that posts the answer" hint="Players trust this wallet, and it can't play. Leave empty for yours."><input id="judge" value={judge} placeholder={session?.account ?? "0x…"} onChange={(e) => setJudge(e.target.value)} /></Field>
+          {ORACLE && <Field id="answerer" label="Who brings in the answer"><select id="answerer" value={open ? "oracle" : "wallet"} onChange={(e) => setOpen(e.target.value === "oracle")}>
+            <option value="oracle">Anyone, and others can challenge it</option>
+            <option value="wallet">One wallet I choose</option>
+          </select></Field>}
+          {!open && <Field id="judge" label="Wallet that posts the answer" hint="Players trust this wallet, and it can't play. Leave empty for yours."><input id="judge" value={judge} placeholder={session?.account ?? "0x…"} onChange={(e) => setJudge(e.target.value)} /></Field>}
         </>}
         <div className="pair">
           <Field id="predict-closes" label="Predictions close"><input id="predict-closes" type="datetime-local" value={closes} onChange={(e) => setCloses(e.target.value)} /></Field>

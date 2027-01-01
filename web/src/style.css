@@ -75,6 +75,12 @@ legend { padding: 0 10px 0 0; }
 .views .cipher { font: 500 17px/1.4 var(--mono); }
 .cipher { font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; }
 
+.groups { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+.groups button { background: none; color: var(--soft); border: 1px solid var(--line); min-height: 44px; padding: 0 16px; font-weight: 500; }
+.groups button:hover { color: var(--ink); border-color: var(--soft); }
+.groups button[aria-pressed="true"] { color: var(--on); background: var(--green); border-color: var(--green); }
+.groups span { font: 500 13px var(--mono); margin-left: 4px; }
+
 .markets { list-style: none; margin: 0; padding: 0; }
 .markets a { display: grid; grid-template-columns: minmax(0, 1fr) 140px 170px; gap: 2px 20px; align-items: baseline; padding: 18px 0; border-top: 1px solid var(--line); color: var(--ink); text-decoration: none; }
 .markets a:hover strong { color: var(--green); }
